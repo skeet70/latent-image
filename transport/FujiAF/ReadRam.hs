@@ -22,6 +22,7 @@ module FujiAF.ReadRam
   , readRamRequestLength, readRamRequestCap, readRamRequestCount
   , readRamAggregateDeadlineMs, readRamJournalCapBytes
   , readRamArguments, ramCaptureName, gateWindow, readRamDramRanges
+  , JournalDigest(..), OutgoingDigest(..), ReadArchiveId(..), readArchiveIdentity
   , LeasedRead(..), runReadRam, runLeasedReadRam
   ) where
 
@@ -169,6 +170,13 @@ gateWindow = ReadWindow 0 0 "adjustment index 0xf7"
 ramCaptureName :: Int -> Int -> String
 ramCaptureName pass address = replicate (3 - length digits) '0' ++ digits ++ "-" ++ probeName address
   where digits = show pass
+
+newtype JournalDigest = JournalDigest String deriving (Eq, Show)
+newtype OutgoingDigest = OutgoingDigest String deriving (Eq, Show)
+data ReadArchiveId = ReadArchiveId !JournalDigest !OutgoingDigest deriving (Eq, Show)
+
+readArchiveIdentity :: B.ByteString -> B.ByteString -> ReadArchiveId
+readArchiveIdentity journal outgoing = ReadArchiveId (JournalDigest (sha256 journal)) (OutgoingDigest (sha256 outgoing))
 
 data LeasedRead = NormalRead | FreezeRead deriving (Eq, Show)
 

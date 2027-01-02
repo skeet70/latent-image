@@ -240,6 +240,9 @@ closedStageCases ledger root stockPlan firstPre secondPre = do
   stage <- Stage.prepareStockPre stockPlan
   let result name = root </> name
       archives name = Stage.StageArchives (result name) (result (name ++ "-freeze"))
+      archiveId directory = readArchiveIdentity
+        <$> B.readFile (directory </> "journal.v1")
+        <*> B.readFile (directory </> "outgoing.v1")
       run owner plan clock name = Stage.runReadStage owner plan clock (archives name)
       refusal = Stage.StageOwner (\_ -> pure (Left Stage.NoAdmittedAttachment))
       normalDecision window = pure $ case window of
@@ -280,8 +283,10 @@ closedStageCases ledger root stockPlan firstPre secondPre = do
     first <- run owner stage clock "owned-stock"
     second <- run owner stage clock "reused-lease"
     noSecondArchive <- not <$> doesPathExist (result "reused-lease")
-    check "a stock stage captures 20 windows and reports drain separately"
-      (first == Stage.StageFinished Stage.StockPre (Stage.NormalVerdict (Stage.ArchiveCaptured 20)) (Stage.LeaseEnded Stage.SoftwareDrained))
+    identity <- archiveId (result "owned-stock")
+    check "a stock stage binds its archive and reports drain separately"
+      (first == Stage.StageFinished Stage.StockPre (Stage.NormalVerdict (Stage.ArchiveCaptured 20 identity))
+        (Stage.LeaseEnded Stage.SoftwareDrained))
     check "a spent lease cannot capture a second archive"
       (second == Stage.NotAdmitted Stage.LeaseAlreadyUsed && noSecondArchive)
     pure 20
@@ -328,8 +333,10 @@ closedStageCases ledger root stockPlan firstPre secondPre = do
         check "freeze terminates the stage even with a captured archive" (reason == Stage.ReadAborted)
         pure (Stage.LeaseEnded Stage.SoftwareDrained)
       outcome <- run (Stage.StageOwner (\_ -> pure (Right lease))) stage clock label
-      check "successful diagnostic cannot produce a normal verdict"
-        (outcome == Stage.StageFinished Stage.StockPre (Stage.FreezeVerdict (Stage.ArchiveCaptured 20)) (Stage.LeaseEnded Stage.SoftwareDrained))
+      identity <- archiveId (result (label ++ "-freeze"))
+      check "successful diagnostic binds its own archive and cannot produce a normal verdict"
+        (outcome == Stage.StageFinished Stage.StockPre (Stage.FreezeVerdict (Stage.ArchiveCaptured 20 identity))
+          (Stage.LeaseEnded Stage.SoftwareDrained))
       pure count
     hasNormal <- doesPathExist (result label)
     freezeJournal <- readFile' (result (label ++ "-freeze") </> "journal.v1")

@@ -1,6 +1,6 @@
 {-# LANGUAGE OverloadedStrings #-}
 module FujiAF.BodyBStockArchive
-  ( AcceptedStockPre, PrecheckDigest, acceptedPrecheckDigest, precheckDigest
+  ( AcceptedStockPre, PrecheckDigest, acceptedPrecheckDigest, acceptedPrecheckArchive, precheckDigest
   , acceptedStockPre, checkPre, checkPair, stockEndpointPairSupported
   ) where
 
@@ -19,7 +19,9 @@ import qualified FujiAF.Broker as P
 import FujiAF.PlanDocument (privateRegular, readRoutePlanFileWithBytes)
 import FujiAF.Probe (gateIndex, probeName)
 import FujiAF.Read (decodeReadReply, readReplyBytes, readRequestFrame, readWindowLength)
-import FujiAF.ReadRam (RamWatch, gateWindow, mkRamWatch, ramCaptureName, readRamJournalCapBytes, singlePass, watchWindows)
+import FujiAF.ReadRam
+  ( JournalDigest(..), OutgoingDigest(..), RamWatch, ReadArchiveId(..), gateWindow, mkRamWatch, ramCaptureName
+  , readArchiveIdentity, readRamJournalCapBytes, singlePass, watchWindows )
 import FujiAF.Routes (RouteWindow(..), decodeRouteReply, routeReplyBytes, routeRequestFrame)
 import FujiAF.SHA256 (sha256)
 import FujiAF.StoredGate (openReplyTail)
@@ -50,6 +52,9 @@ precheckDigest digest
 acceptedPrecheckDigest :: AcceptedStockPre -> PrecheckDigest
 acceptedPrecheckDigest (AcceptedStockPre digest _ _) = digest
 
+acceptedPrecheckArchive :: AcceptedStockPre -> ReadArchiveId
+acceptedPrecheckArchive (AcceptedStockPre _ archive _) = capturedArchiveId archive
+
 data BulkRoute = ModelBulk | StockHighSpeedBulk
 
 bulkEndpoints :: BulkRoute -> (Int, Int)
@@ -69,8 +74,7 @@ data Archive = Archive
   , origin :: ArchiveOrigin
   , started :: Word64
   , finished :: Word64
-  , journalHash :: String
-  , outgoingHash :: String
+  , capturedArchiveId :: ReadArchiveId
   }
 
 type Transcript = StateT [Event] (Either String)
@@ -268,7 +272,7 @@ verifyArchive watch directory = do
           _ -> (UnattestedTransport, events)
     evalStateT (transcript (watchWindows watch) capture) session
     case events of
-      first:_ -> pure (Archive capture source (recordTick first) (recordTick (last events)) (sha256 journal) (sha256 outgoing))
+      first:_ -> pure (Archive capture source (recordTick first) (recordTick (last events)) (readArchiveIdentity journal outgoing))
       [] -> Left "empty native camera archive"
 
 archiveBinding :: Archive -> Value
@@ -277,9 +281,10 @@ archiveBinding archive = object
   , "physical_session_attested" .= False
   , "start_host_monotonic_ns" .= started archive
   , "finish_host_monotonic_ns" .= finished archive
-  , "journal_sha256" .= journalHash archive
-  , "outgoing_sha256" .= outgoingHash archive
+  , "journal_sha256" .= journal
+  , "outgoing_sha256" .= outgoing
   ]
+  where ReadArchiveId (JournalDigest journal) (OutgoingDigest outgoing) = capturedArchiveId archive
 
 data StockReference = StockReference RamWatch [String]
 newtype ByteOffset = ByteOffset Int

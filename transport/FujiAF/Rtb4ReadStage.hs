@@ -13,11 +13,13 @@ import Data.IORef (IORef, atomicModifyIORef', newIORef)
 import Data.Word (Word8)
 import qualified FujiAF.Broker as P
 import FujiAF.BodyBStockArchive (AcceptedStockPre, PrecheckDigest, acceptedPrecheckDigest, stockEndpointPairSupported)
-import FujiAF.PlanDocument (readRoutePlanFileWithBytes)
-import FujiAF.ReadRam (LeasedRead(..), RamWatch, mkRamWatch, runLeasedReadRam, singlePass)
+import FujiAF.PlanDocument (privateRegular, readRoutePlanFileWithBytes)
+import FujiAF.ReadRam
+  ( LeasedRead(..), RamWatch, ReadArchiveId, mkRamWatch, readArchiveIdentity, readRamJournalCapBytes
+  , runLeasedReadRam, singlePass )
 import FujiAF.SHA256 (sha256)
 import FujiAF.Transport (Clock, Descriptors, inputEndpoint, outputEndpoint)
-import System.FilePath (isAbsolute)
+import System.FilePath ((</>), isAbsolute)
 import System.Posix.Directory (createDirectory)
 
 data ReadStage = StockPre | GuardedRtb4 !PrecheckDigest | StockPost !PrecheckDigest
@@ -59,7 +61,7 @@ data IdleWindow = BeforeNormal | AfterNormal deriving (Eq, Show)
 data StageStop = StoppedByOwner | InvalidIdleDecision | IdleClaimUncertain !String | FreezeSkipped !FreezeSkip
   deriving (Eq, Show)
 data IdleDecision = BeginNormal | BeginFreeze | CompleteNormal | StopStage !StageStop deriving (Eq, Show)
-data ReadVerdict = ArchiveCaptured !Int | ArchiveUncertain !String deriving (Eq, Show)
+data ReadVerdict = ArchiveCaptured !Int !ReadArchiveId | ArchiveUncertain !String deriving (Eq, Show)
 data StageVerdict = NormalVerdict !ReadVerdict | FreezeVerdict !ReadVerdict | StageStopped !StageStop
   deriving (Eq, Show)
 data StageResult
@@ -115,8 +117,11 @@ runReadStage (StageOwner acquire) (StagePlan stage watch) clock archives = do
           Fresh -> do
             let readArchive purpose directory = (do
                   createDirectory directory 0o700
-                  ArchiveCaptured <$> runLeasedReadRam purpose watch clock descriptor
+                  count <- runLeasedReadRam purpose watch clock descriptor
                     (\packet ms -> submitRead control purpose packet (TransferMillis ms)) directory
+                  let load name = privateRegular "RTB4 archive journal" (directory </> name) (readRamJournalCapBytes watch)
+                  identity <- readArchiveIdentity <$> load "journal.v1" <*> load "outgoing.v1"
+                  pure (ArchiveCaptured count identity)
                   ) `catches`
                   [ Handler (pure . ArchiveUncertain . displayException :: IOException -> IO ReadVerdict)
                   , Handler (\(P.BrokerFailure detail) -> pure (ArchiveUncertain detail))

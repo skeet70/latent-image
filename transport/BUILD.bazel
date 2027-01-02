@@ -278,6 +278,40 @@ haskell_library(
     ],
 )
 
+haskell_library(
+    name = "rtb4-packet-authority",
+    srcs = ["FujiAF/Rtb4PacketAuthority.hs"],
+    ghcopts = _GHCOPTS,
+    src_strip_prefix = ".",
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":body-b-stock-archive-core",
+        ":camera-core",
+        ":rtb4-stage-reader",
+        "//broker:core",
+        "//host:base",
+        "//host:unix",
+    ],
+)
+
+haskell_test(
+    name = "rtb4-packet-authority-tests",
+    srcs = ["Rtb4PacketAuthorityTest.hs"],
+    ghcopts = _GHCOPTS + ["-threaded"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":body-b-stock-archive-core",
+        ":camera-core",
+        ":rtb4-packet-authority",
+        ":rtb4-stage-reader",
+        "//host:base",
+        "//host:bytestring",
+        "//host:directory",
+        "//host:filepath",
+        "//host:unix",
+    ],
+)
+
 cc_library(
     name = "big45-usb-events",
     srcs = ["big45_usb_events.c"],
