@@ -494,7 +494,9 @@ stageControls root stockPlan manifest receipt stockPath hash guardedFixture arch
     check "interrupt at first idle sends nothing" . (== 0) =<< readIORef submits
     denied owner
 
-  forM_ [("stop-observe", id), ("stop-validate", unsafeInterleaveIO)] $ \(name, defer) -> do
+  forM_ [("stop-observe", id, \owner _ -> A.stopPacket owner)
+        ,("stop-validate", unsafeInterleaveIO, \owner _ -> A.stopPacket owner)
+        ,("stop-grant-during-verify", id, \_ grant -> A.notifyStageStop grant)] $ \(name, defer, stop) -> do
     entered <- newEmptyMVar
     deliver <- newEmptyMVar
     let verify path = defer (putMVar entered () >> takeMVar deliver >> accept path)
@@ -503,7 +505,7 @@ stageControls root stockPlan manifest receipt stockPath hash guardedFixture arch
       completion <- newEmptyMVar
       _ <- forkFinally (A.completeStage owner grant) (putMVar completion)
       takeMVar entered
-      stopped <- timeout 2000000 (A.stopPacket owner)
+      stopped <- timeout 2000000 (stop owner grant)
       putMVar deliver ()
       check "stop does not wait for evidence or its validation" (stopped == Just ())
       observed <- takeMVar completion >>= either throwIO pure
@@ -586,6 +588,23 @@ cutControls root = do
       Cut.awaitFirstRequest guard >>= check "seal implies an on-time submission" . (== Cut.ReadSubmitted)
       A.stopPacket authority
       await "packet stop still revokes a sealed lease" (takeMVar revoked)
+  forM_ [("sealed-controller-fault", \epoch -> pure (Cut.ControllerRead epoch Cut.Faulted))
+        ,("sealed-epoch-change", \_ -> pure (Cut.ControllerRead (A.AttachmentEpoch 2) Cut.Sealed))
+        ,("sealed-observation-loss", \_ -> ioError (userError "lost sealed epoch"))] $ \(label, unhealthy) ->
+    exercise label 1 $ \clock _ grant epoch window -> do
+      current <- newIORef (pure (Cut.ControllerRead epoch Cut.Sealed))
+      revoked <- newEmptyMVar
+      release <- newEmptyMVar
+      let owner = Cut.CutOwner (readIORef current >>= id) (putMVar revoked () >> takeMVar release)
+      (Cut.withCutGuard (readIORef clock) window owner grant epoch $ \guard -> do
+        await "the successful exchange requested a normal cut" (Cut.awaitCut guard)
+          >>= check "first cut was the seal" . (== Cut.ExchangeSealed)
+        writeIORef clock (Cut.BootTime 25)
+        writeIORef current (unhealthy epoch)
+        await "the controller stays monitored after the seal" (takeMVar revoked)
+        A.stageStopRequested grant >>= check "failure fences the grant before revocation returns"
+        Cut.awaitCut guard >>= check "a later fault does not replace the first cut" . (== Cut.ExchangeSealed))
+        `finally` putMVar release ()
   where
     await label action = timeout 2000000 action >>= maybe (fail label) pure
     exercise label epoch action = do

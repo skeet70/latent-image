@@ -3,7 +3,8 @@
 module FujiAF.Rtb4PacketAuthority
   ( ReviewedPacket, reviewedPacket, CameraBody(..)
   , OriginalProvision, SpendBoundary(..), withOriginalProvision, PacketAuthority, startPacket
-  , StageGrant, grantedStage, grantedPacket, stageStopRequested, awaitStageStop, claimNextStage, completeStage, stopPacket
+  , StageGrant, grantedStage, grantedPacket, stageStopRequested, awaitStageStop, notifyStageStop
+  , claimNextStage, completeStage, stopPacket
   , AttachmentEpoch(..), EndedAttachment(..), Retirement(..), AcceptedArchive(..), StageRoute(..), AdmittedStage(..)
   , AuthorityFailure(..), PacketProgress(..)
   ) where
@@ -217,7 +218,9 @@ completeStage authority@(PacketAuthority _ state route) grant = mask $ \restore 
       modifyMVar state $ \case
         current@(Checking original _) | original == grant -> case decision of
           RejectStage failure -> (, Left failure) <$> stopState current
-          AcceptStage next progress -> pure (next, Right progress)
+          AcceptStage next progress -> do
+            stopped <- stageStopRequested grant
+            if stopped then (, Left StageUnavailable) <$> stopState current else pure (next, Right progress)
         other -> pure (other, Left StageUnavailable)
   where
     validate epochs = do

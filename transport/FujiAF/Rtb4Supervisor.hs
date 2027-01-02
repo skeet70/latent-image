@@ -120,7 +120,12 @@ runLeg controller authority grant epoch plan paths verify leg chosen =
             if ready /= OriginalAttachmentPresented || not active then pure (Left NoAdmittedAttachment) else
               fmap (fmap (\lease -> AdmittedStage epoch lease (closeLeg controller cut grant epoch leg notice)))
                 (acquireKernelStageLease grant epoch (decideIdleFreeze leg))
-        route = StageRoute plan realClock paths acquire verify
+        verifyWhileRetired path = verify path >>= \case
+          Nothing -> pure Nothing
+          accepted -> controllerRetirement controller >>= \case
+            RetirementMatched current | current == epoch -> pure accepted
+            _ -> abortCut cut >> pure Nothing
+        route = StageRoute plan realClock paths acquire verifyWhileRetired
         revoke = abortCut cut >> awaitRevocation cut
     _ <- forkIOWithUnmask (\unmask -> unmask notify)
     bracket_ (writeIORef chosen (Just (grant, route))) (writeIORef chosen Nothing) $ do
@@ -136,7 +141,7 @@ type IORefRoute = IORef (Maybe (StageGrant, StageRoute))
 closeLeg :: XhciOwner -> CutGuard -> StageGrant -> AttachmentEpoch -> OperatorLeg
   -> MVar (Maybe DeliveredCutNotice) -> IO (Maybe EndedAttachment)
 closeLeg controller cut grant epoch leg notice = awaitCut cut >>= \case
-  ExchangeSealed -> maybe Nothing id <$> beforeClosure (closureDeadline leg) confirm
+  ExchangeSealed -> maybe Nothing id <$> beforeClosure grant (closureDeadline leg) confirm
   _ -> pure Nothing
   where
     confirm = readMVar notice >>= \case
@@ -157,14 +162,16 @@ closeLeg controller cut grant epoch leg notice = awaitCut cut >>= \case
         RetirementPending current | current == epoch -> threadDelay 20000 >> retire
         _ -> pure Nothing
 
-beforeClosure :: BootTime -> IO a -> IO (Maybe a)
-beforeClosure deadline action = do
+beforeClosure :: StageGrant -> BootTime -> IO a -> IO (Maybe a)
+beforeClosure grant deadline action = do
   result <- newEmptyMVar
   let wait = do
-        now <- hostBootTime
-        if now >= deadline then pure Nothing else tryReadMVar result >>= \case
-          Nothing -> threadDelay 20000 >> wait
-          Just outcome -> Just <$> either throwIO pure outcome
+        stopped <- stageStopRequested grant
+        if stopped then pure Nothing else do
+          now <- hostBootTime
+          if now >= deadline then pure Nothing else tryReadMVar result >>= \case
+            Nothing -> threadDelay 20000 >> wait
+            Just outcome -> Just <$> either throwIO pure outcome
   bracket (forkFinally action (putMVar result)) (void . forkIO . killThread) (const wait)
 
 withArchiveRoot :: FilePath -> (FilePath -> IO a) -> IO a
