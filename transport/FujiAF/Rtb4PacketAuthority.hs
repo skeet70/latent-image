@@ -19,7 +19,9 @@ import Foreign.C.Error (throwErrnoIfMinus1)
 import Foreign.C.String (CString, withCString)
 import Foreign.C.Types (CInt(..), CUInt(..))
 import qualified FujiAF.Broker as P
-import FujiAF.BodyBStockArchive (AcceptedStockPre, PrecheckDigest, acceptedPrecheckArchive, acceptedPrecheckDigest)
+import FujiAF.BodyBStockArchive
+  ( AcceptedStockPre, AcceptedStockRestoration, PrecheckDigest, acceptedPrecheckArchive
+  , acceptedPrecheckDigest, acceptedRestorationBinding )
 import FujiAF.ReadRam (ReadArchiveId)
 import FujiAF.Rtb4ReadStage
   ( LeaseEnd(..), LeaseRefusal, ReadStage(..), ReadVerdict(..), SoftwareDrain(..)
@@ -99,7 +101,7 @@ data EndedAttachment = CutAndDetached !AttachmentEpoch !Retirement
 data AcceptedArchive
   = AcceptedPre !AcceptedStockPre
   | AcceptedGuarded !PrecheckDigest !ReadArchiveId
-  | AcceptedRestoration !PrecheckDigest !ReadArchiveId
+  | AcceptedRestoration !AcceptedStockRestoration
 
 -- Acquisition and submit must serialize with the owner's independent revocation gate.
 data StageRoute = StageRoute !StagePlan !Clock !StageArchives
@@ -253,7 +255,7 @@ nextStage :: ReadStage -> [AttachmentEpoch] -> ReadArchiveId -> Maybe AcceptedAr
 nextStage current epochs captured archive = case (current, archive) of
   (StockPre, Just (AcceptedPre pre)) | acceptedPrecheckArchive pre == captured -> proceed (GuardedRtb4 (acceptedPrecheckDigest pre))
   (GuardedRtb4 pre, Just (AcceptedGuarded checked identity)) | checked == pre && identity == captured -> proceed (StockPost pre)
-  (StockPost pre, Just (AcceptedRestoration checked identity)) | checked == pre && identity == captured -> Right (Complete, PacketComplete)
+  (StockPost pre, Just (AcceptedRestoration checked)) | acceptedRestorationBinding checked == (pre, captured) -> Right (Complete, PacketComplete)
   _ -> Left WrongAcceptedArchive
   where
     proceed stage = Right (Ready stage epochs, NextStageReady)

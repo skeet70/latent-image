@@ -1,6 +1,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 module FujiAF.BodyBStockArchive
   ( AcceptedStockPre, PrecheckDigest, acceptedPrecheckDigest, acceptedPrecheckArchive, precheckDigest
+  , AcceptedStockRestoration, acceptedRestorationBinding, acceptStockRestoration
   , acceptStockCapture, acceptedStockPre, checkPre, checkPair, stockEndpointPairSupported
   ) where
 
@@ -43,6 +44,7 @@ data Kind = Prepared | Intent | Complete | Outcome | Reply | Identity | Config |
 data Event = Event Word64 Kind String
 newtype PrecheckDigest = PrecheckDigest String deriving (Eq, Show)
 data AcceptedStockPre = AcceptedStockPre !PrecheckDigest !Archive ![StockReading]
+data AcceptedStockRestoration = AcceptedStockRestoration !PrecheckDigest !ReadArchiveId
 
 precheckDigest :: String -> Either String PrecheckDigest
 precheckDigest digest
@@ -54,6 +56,9 @@ acceptedPrecheckDigest (AcceptedStockPre digest _ _) = digest
 
 acceptedPrecheckArchive :: AcceptedStockPre -> ReadArchiveId
 acceptedPrecheckArchive (AcceptedStockPre _ archive _) = capturedArchiveId archive
+
+acceptedRestorationBinding :: AcceptedStockRestoration -> (PrecheckDigest, ReadArchiveId)
+acceptedRestorationBinding (AcceptedStockRestoration pre archive) = (pre, archive)
 
 data BulkRoute = ModelBulk | StockHighSpeedBulk
 
@@ -384,10 +389,8 @@ loadAccepted reference receiptPath digest@(PrecheckDigest acceptedHash) prePath 
   checked (require (accepted == BL.toStrict (precheckReceipt pre readings)) "pre archive differs from the accepted stock precheck receipt")
   pure (AcceptedStockPre digest pre readings)
 
-checkPair :: FilePath -> FilePath -> FilePath -> PrecheckDigest -> FilePath -> FilePath -> IO ()
-checkPair plan manifest receiptPath digest prePath postPath = do
-  reference <- loadStockReference plan manifest
-  AcceptedStockPre (PrecheckDigest acceptedHash) pre readings <- loadAccepted reference receiptPath digest prePath
+checkedRestoration :: StockReference -> AcceptedStockPre -> FilePath -> IO Archive
+checkedRestoration reference (AcceptedStockPre _ pre readings) postPath = do
   (post, _) <- checkedStock reference postPath
   checked (require (origin pre == origin post) "stock archives mix scripted replies with unattested transport provenance")
   checked (require (finished pre < started post) "stock archive timestamps are not distinct and ordered")
@@ -395,6 +398,19 @@ checkPair plan manifest receiptPath digest prePath postPath = do
         (configPayload captured, zipWith (\(StockReading _ _ projection _) -> projectWindow projection)
           readings (windowPayloads captured))
   checked (require (projected pre == projected post) "pre/post Body B stock bytes differ")
+  pure post
+
+acceptStockRestoration :: FilePath -> FilePath -> AcceptedStockPre -> FilePath -> IO AcceptedStockRestoration
+acceptStockRestoration plan manifest pre postPath = do
+  reference <- loadStockReference plan manifest
+  post <- checkedRestoration reference pre postPath
+  pure (AcceptedStockRestoration (acceptedPrecheckDigest pre) (capturedArchiveId post))
+
+checkPair :: FilePath -> FilePath -> FilePath -> PrecheckDigest -> FilePath -> FilePath -> IO ()
+checkPair plan manifest receiptPath digest prePath postPath = do
+  reference <- loadStockReference plan manifest
+  accepted@(AcceptedStockPre (PrecheckDigest acceptedHash) pre readings) <- loadAccepted reference receiptPath digest prePath
+  post <- checkedRestoration reference accepted postPath
   BL.putStr (encode (object
     [ "schema" .= (1 :: Int), "scope" .= ("body-b-stock-restoration-byte-match" :: String)
     , "precheck_receipt_sha256" .= acceptedHash

@@ -7,8 +7,8 @@ import Control.Monad ((>=>), forM_, unless, void, when)
 import Data.Either (lefts, rights)
 import qualified Data.ByteString as B
 import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
-import Data.Word (Word8)
-import FujiAF.BodyBStockArchive (acceptStockCapture, acceptedPrecheckArchive, acceptedPrecheckDigest, acceptedStockPre, precheckDigest)
+import Data.Word (Word8, Word64)
+import FujiAF.BodyBStockArchive (acceptStockCapture, acceptStockRestoration, acceptedPrecheckDigest, acceptedStockPre, precheckDigest)
 import qualified FujiAF.Broker as P
 import FujiAF.ReadRam (ReadArchiveId, ramCaptureName, readArchiveIdentity)
 import qualified FujiAF.Rtb4PacketAuthority as A
@@ -106,9 +106,9 @@ spendControls root = do
     check "spend stays on the original directory object" =<< doesPathExist (intended </> "spent")
     check "reused descriptor cannot redirect the spend" . not =<< doesPathExist (replacement </> "spent")
 
-fixtureClock :: IO Clock
-fixtureClock = do
-  tick <- newIORef 1000000000
+fixtureClock :: Word64 -> IO Clock
+fixtureClock start = do
+  tick <- newIORef start
   pure (TimedClock (atomicModifyIORef' tick (\now -> (now + 1000000, now))) (const (pure ())))
 
 descriptor :: Descriptors
@@ -157,8 +157,10 @@ completeNormally R.AfterNormal = pure R.CompleteNormal
 archiveId :: FilePath -> IO ReadArchiveId
 archiveId dir = readArchiveIdentity <$> B.readFile (dir </> "journal.v1") <*> B.readFile (dir </> "outgoing.v1")
 
-stageControls :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> String -> FilePath -> IO ()
-stageControls root stockPlan manifest receipt stockPath hash guardedPlan = do
+data RestorationCase = Ordered | ReusedEpoch | OtherPrecheck | OtherPostArchive deriving (Eq)
+
+stageControls :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> String -> FilePath -> FilePath -> IO ()
+stageControls root stockPlan manifest receipt stockPath hash guardedPlan archivedPost = do
   reviewed <- packet "full-order"
   digest <- right (precheckDigest hash)
   prior <- acceptedStockPre stockPlan manifest receipt digest stockPath
@@ -171,41 +173,54 @@ stageControls root stockPlan manifest receipt stockPath hash guardedPlan = do
       denied owner = A.claimNextStage owner >>= check "terminal authority grants nothing" . failed A.StageUnavailable
       archive name stage = let path = root </> (name ++ "-" ++ stage) in R.StageArchives path (path ++ "-freeze")
       accept = fmap (Just . A.AcceptedPre) . acceptStockCapture stockPlan manifest
-      route name plan acquire verify = do
-        clock <- fixtureClock
+      timedRoute start name plan acquire verify = do
+        clock <- fixtureClock start
         pure (Just (A.StageRoute plan clock (archive name (show (R.stagePlanIdentity plan))) acquire verify))
+      route name plan = timedRoute (case R.stagePlanIdentity plan of
+        R.StockPre -> 1000000000
+        R.GuardedRtb4 _ -> 2000000000
+        R.StockPost _ -> 3000000000) name plan
       admit attached claim end closure grant = do
         lease <- fixtureLease stockPath (A.grantedStage grant) claim end
         pure (Right (A.AdmittedStage attached lease closure))
       normal attached = admit attached completeNormally drained (ended attached)
 
-  captured <- newIORef Nothing
-  forM_ [("sequence", False), ("reused-epoch", True)] $ \(name, reuse) -> do
+  firstBaseline <- newIORef Nothing
+  forM_ [("sequence", Ordered), ("reused-epoch", ReusedEpoch), ("other-precheck", OtherPrecheck),
+         ("other-post", OtherPostArchive)] $ \(name, scenario) -> do
+    captured <- newIORef Nothing
     let preArchive path = do
           pre <- acceptStockCapture stockPlan manifest path
           writeIORef captured (Just pre)
+          when (scenario == Ordered) (writeIORef firstBaseline (Just pre))
           pure (Just (A.AcceptedPre pre))
         getCaptured = readIORef captured >>= maybe (fail "guarded stage before current stock capture") pure
         next grant = case A.grantedStage grant of
-          R.StockPre -> route name stock (normal (epoch 11)) preArchive
+          R.StockPre -> timedRoute (if scenario == OtherPrecheck then 1100000000 else 1000000000)
+            name stock (normal (epoch 11)) preArchive
           R.GuardedRtb4 preDigest -> do
             pre <- getCaptured
             check "only the newly captured precheck can bind the guarded stage" (preDigest == acceptedPrecheckDigest pre && preDigest /= digest)
             guarded <- R.prepareGuardedRtb4 pre guardedPlan
-            route name guarded (normal (epoch (if reuse then 11 else 12))) (fmap (Just . A.AcceptedGuarded preDigest) . archiveId)
+            route name guarded (normal (epoch (if scenario == ReusedEpoch then 11 else 12)))
+              (fmap (Just . A.AcceptedGuarded preDigest) . archiveId)
           R.StockPost preDigest -> do
             pre <- getCaptured
             check "the same precheck binds restoration" (preDigest == acceptedPrecheckDigest pre)
             post <- R.prepareStockPost pre stockPlan
             route name post (normal (epoch 13)) $ \path -> do
-              restored <- acceptStockCapture stockPlan manifest path
-              pure (Just (A.AcceptedRestoration preDigest (acceptedPrecheckArchive restored)))
+              baseline <- if scenario == OtherPrecheck
+                then readIORef firstBaseline >>= maybe (fail "earlier stock baseline unavailable") pure
+                else pure pre
+              checked <- acceptStockRestoration stockPlan manifest baseline
+                (if scenario == OtherPostArchive then archivedPost else path)
+              pure (Just (A.AcceptedRestoration checked))
     with name next $ \owner -> do
       first <- A.claimNextStage owner >>= right
       check "fresh packet starts at ordinary stock" (A.grantedStage first == R.StockPre)
       A.completeStage owner first >>= check "actual baseline capture admits the guarded stage" . (== Right A.NextStageReady)
       second <- A.claimNextStage owner >>= right
-      if reuse
+      if scenario == ReusedEpoch
         then do
           A.completeStage owner second >>= check "the prior epoch cannot be used for a new stage" . failed A.WrongOrReusedAttachment
           let path = normalArchiveOf (archive name (show (A.grantedStage second)))
@@ -213,7 +228,9 @@ stageControls root stockPlan manifest receipt stockPath hash guardedPlan = do
         else do
           A.completeStage owner second >>= check "guarded capture admits restoration" . (== Right A.NextStageReady)
           third <- A.claimNextStage owner >>= right
-          A.completeStage owner third >>= check "restoration completes the three-stage packet" . (== Right A.PacketComplete)
+          restored <- A.completeStage owner third
+          check "only the current paired stock restoration completes the packet"
+            (restored == (if scenario == Ordered then Right A.PacketComplete else Left A.WrongAcceptedArchive))
       denied owner
 
   let failVerification _ = fail "terminal result must not reach verification"
@@ -329,7 +346,7 @@ main = do
     spendControls root
     getArgs >>= \case
       [] -> pure ()
-      ["--stock-precheck", plan, manifest, receipt, digest, path, guarded] ->
-        stageControls root plan manifest receipt path digest guarded
-      _ -> fail "expected --stock-precheck PLAN MANIFEST RECEIPT SHA256 ARCHIVE GUARDED_PLAN"
+      ["--stock-precheck", plan, manifest, receipt, digest, path, guarded, post] ->
+        stageControls root plan manifest receipt path digest guarded post
+      _ -> fail "expected --stock-precheck PLAN MANIFEST RECEIPT SHA256 ARCHIVE GUARDED_PLAN POST_ARCHIVE"
   putStrLn "RTB4 packet authority checks passed"
