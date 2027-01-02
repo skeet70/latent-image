@@ -385,11 +385,18 @@ peerStart = bare
       , (0xd8df8, 0xd8e9c), (0xda97c, 0xdaa04), (0xdb34c, 0xdb3dc), (0xdbdfc, 0xdbe44), (0xdcc7c, 0xdcce4), (0xdcdf8, 0xdd054)
       , (0xdda64, 0xddaa0) ]
   , unitEntries = [0xd0020, 0xd0b24, 0xd0cac, 0xd2574, 0xd257c, 0xd27b8, 0xd2840, 0xd3d8c]
-  , unitPointers = [(0x109940c, 0xd2bd4)] }
+  -- The Root link's Thumb movs/ldr at 0xb8b8f0 decodes as an A32 branch in the census.
+  , unitPointers = [(0xb8b8f0, 0xd38f8), (0x109940c, 0xd2bd4)] }
 
--- | The witness's branches out of the tick handler and the fault dispatcher, which outlast the code around them.
-loaderHooks :: [(Word32, Word32)]
-loaderHooks = [(0x40b58, 0xea2ba538), (0x40cf4, 0xeb0029d3), (0xd0b58, 0xeafdec5c), (0xd0cf4, 0xea2964c4)]
+-- | The surviving witness branches. In the fault-path image, A's tick visits the deadline check before the watch.
+loaderHooks :: B.ByteString -> [(Word32, Word32)]
+loaderHooks parent = [(tickA, tickBranch), (0x40cf4, 0xeb0029d3), (0xd0b58, 0xeafdec5c), (0xd0cf4, 0xea2964c4)]
+  where
+    tickA = 0x40b58
+    faultPath = 0xea2bd328
+    tickBranch
+      | wordAt parent tickA == faultPath = faultPath
+      | otherwise = 0xea2ba538
 
 wrapperSpace :: (Word32, Word32)
 wrapperSpace = (0x657300, 0x657384)

@@ -3364,7 +3364,7 @@ data ColdUnit = ColdUnit FilePath InPlace.Unit (E.Elf -> B.ByteString -> Either 
 
 data Need = Report FilePath | DomainBOwned
 
-coldTimeServices, coldTaskCreation, coldKernelWrappers, coldStartUp, coldFlickerDetector, coldCaptureFloor, coldFrameMeasurement, coldFrameEvaluation, coldFrameBalance, coldLoaderServicesA, coldLoaderServicesB, coldLoaderStart, coldPeerStart, coldSerialPort, coldInput, coldClocks, coldAdc, coldClockChip, coldLamps, coldTelevision, coldCalendar, coldKeySounds :: ColdUnit
+coldTimeServices, coldTaskCreation, coldKernelWrappers, coldStartUp, coldFlickerDetector, coldCaptureFloor, coldFrameMeasurement, coldFrameEvaluation, coldFrameBalance, coldLoaderServicesA, coldLoaderServicesB, coldSerialPort, coldInput, coldClocks, coldAdc, coldClockChip, coldLamps, coldTelevision, coldCalendar, coldKeySounds :: ColdUnit
 coldTimeServices = ColdUnit "cold-time-services-sd.json" InPlace.timeServices (const sameStock) []
 coldTaskCreation = ColdUnit "cold-task-creation-sd.json" InPlace.taskCreation (const sameStock) []
 coldKernelWrappers = ColdUnit "cold-kernel-wrappers-sd.json" InPlace.kernelWrappers (const sameStock) [Report "cold-time-services-sd.json", Report "cold-task-creation-sd.json"]
@@ -3386,12 +3386,14 @@ coldFrameEvaluation = ColdUnit "cold-frame-evaluation-sd.json" InPlace.frameEval
 coldFrameBalance = ColdUnit "cold-frame-balance-sd.json" InPlace.frameBalance (const sameStock) [DomainBOwned]
 coldLoaderServicesA = ColdUnit "cold-loader-services-a-sd.json" InPlace.loaderServicesA (const sameStock) []
 coldLoaderServicesB = ColdUnit "cold-loader-services-b-sd.json" InPlace.loaderServicesB (const sameStock) []
-coldLoaderStart = ColdUnit "cold-loader-start-sd.json" InPlace.loaderStart (const (hookedLoader 0x40000)) [Report "cold-vectors-sd.json"]
-coldPeerStart = ColdUnit "cold-peer-start-sd.json" InPlace.peerStart (const (hookedLoader 0xd0000)) [Report "cold-loader-start-sd.json"]
+
+coldLoaderStart, coldPeerStart :: B.ByteString -> ColdUnit
+coldLoaderStart parent = ColdUnit "cold-loader-start-sd.json" InPlace.loaderStart (const (hookedLoader parent 0x40000)) [Report "cold-vectors-sd.json"]
+coldPeerStart parent = ColdUnit "cold-peer-start-sd.json" InPlace.peerStart (const (hookedLoader parent 0xd0000)) [Report "cold-loader-start-sd.json"]
 
 -- | A loader with the witness's hooks.
-hookedLoader :: Word32 -> B.ByteString -> Either String InPlace.Stock
-hookedLoader base loader = sameStock (B.concat (go base loader [hook | hook@(at, _) <- InPlace.loaderHooks, at >= base, at < base + 0x10000]))
+hookedLoader :: B.ByteString -> Word32 -> B.ByteString -> Either String InPlace.Stock
+hookedLoader parent base loader = sameStock (B.concat (go base loader [hook | hook@(at, _) <- InPlace.loaderHooks parent, at >= base, at < base + 0x10000]))
   where
     go _ rest [] = [rest]
     go at rest ((hook, word) : more) = let (before, after) = B.splitAt (fromIntegral (hook - at)) rest in before : U.putWord32 word : go (hook + 4) (B.drop 4 after) more
@@ -3402,11 +3404,13 @@ sameStock stock = Right (InPlace.Stock stock stock)
 -- | Places a unit over its stock code. The parent or an image it was staged from must hold the Root image of
 -- @rootPrefix@, whose link must be `lens_absent_only`; the result is.
 stageColdUnit :: ColdUnit -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
-stageColdUnit unit = stageColdUnitWith unit [] (const (Right []))
+stageColdUnit unit = stageColdUnitWith (const unit) [] (const (Right []))
 
 -- | `stageColdUnit` with further report fields and changes. The changes to the words of `InPlace.loaderHooks` do not apply.
-stageColdUnitWith :: ColdUnit -> [Pair] -> (B.ByteString -> Either String [Guards.Change]) -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
-stageColdUnitWith (ColdUnit reportName unit stockOf needs) fields further stockPath elfPath rootPrefix bootPath sysPath twinPath = do
+stageColdUnitWith :: (B.ByteString -> ColdUnit) -> [Pair] -> (B.ByteString -> Either String [Guards.Change]) -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdUnitWith describe fields further stockPath elfPath rootPrefix bootPath sysPath twinPath = do
+  parent <- H.readRegular 0x2000000 bootPath
+  let ColdUnit reportName unit stockOf needs = describe parent
   stockImage <- case InPlace.unitImage unit of
     InPlace.LoaderA -> canonicalLoader "21366ffff7cebc6176b8a8125bf3a9974835a51070a58ea325f7eed8aabd8882" stockPath
     InPlace.LoaderB -> canonicalLoader "8fb0c322a22443a3783cdab9071db17212a5629f6375646218ac1e043dc672ec" stockPath
@@ -3416,7 +3420,6 @@ stageColdUnitWith (ColdUnit reportName unit stockOf needs) fields further stockP
   elf <- checked (E.parseElf input)
   stock <- checked (stockOf elf stockImage)
   placed <- checked (InPlace.unitPlaced unit (InPlace.parentStock stock) elf)
-  parent <- H.readRegular 0x2000000 bootPath
   twin <- H.readRegular 0x2000000 twinPath
   receipts <- parentLineage (takeDirectory bootPath)
   forM_ (InPlace.excluded unit parent) $ \(at, does) -> H.failH ("the parent's branch at 0x" ++ showHex at (" " ++ does))
@@ -3438,7 +3441,7 @@ stageColdUnitWith (ColdUnit reportName unit stockOf needs) fields further stockP
   H.ensure (null pointers) ("the parent points past the unit's entries: " ++ sites pointers)
   H.ensure (null names) ("owned code of the parent names the unit's state: " ++ sites names)
   stageInPlace reportName (["elf_sha256" .= sha input, "root_body_sha256" .= sha root, "lens_absent_only" .= True] ++ placedFields placed ++ fields)
-    (\image -> (<>) . filter ((`notElem` map fst InPlace.loaderHooks) . Guards.changeAddress) <$> InPlace.placeOver placed image <*> further image) bootPath sysPath twinPath
+    (\image -> (<>) . filter ((`notElem` map fst (InPlace.loaderHooks parent)) . Guards.changeAddress) <$> InPlace.placeOver placed image <*> further image) bootPath sysPath twinPath
 
 -- | KD5a: loader A's start, the failure routine with its codes 6 to 8, the lock wait that counts before the tick start too,
 -- the vector entries without core 0's switch, and the file service whose journal reads the interrupt stack to its new end.
