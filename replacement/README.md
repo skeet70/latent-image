@@ -2058,9 +2058,9 @@ Scope: QEMU 11.1.0 virtual xHCI, packaged OGC kernel 7.3.9-ogc1.1.fc45.x86_64 an
 
 <!-- evidence-record E-BIG45-XHCI-CLOSED-INGRESS-GUEST -->
 
-E-BIG45-XHCI-CLOSED-INGRESS-GUEST: The reserved controller recorded a virtual USB2 mouse arriving with no reset, Enable Slot, Address Device or Linux child. One explicit arm admitted the child at 480 Mb/s, with one Enable Slot and 2 initialization resets. All 9 control data TRBs pointed at the same nonzero DMA address. A second arm failed both during attachment and after detach. QEMU recorded a replacement arriving without reset, Enable Slot or Address Device. On the unreserved control path, successful Disable Slot matched the original slot and command TRB, and Linux removed the child.
+E-BIG45-XHCI-CLOSED-INGRESS-GUEST: The reserved controller recorded a virtual USB2 mouse arriving without reset, slot allocation, address or a Linux child. One arm admitted it at 480 Mb/s with one Enable Slot and 2 initialization resets; all 9 control data TRBs pointed at the same nonzero DMA address. A sealed attachment remained pending until unplug, then reported retirement with a successful Disable Slot matched to the original command TRB and slot, as on the unreserved control. Unsealed unplug reported a fault instead. Both reserved routes refused rearm and recorded a replacement arriving without enumeration.
 
-Scope: OGC Linux 9a22016bbd6a94abde3a533427b51b1c18833ebb with the selected-controller one-use initialization and coherent transfer arena patch. QEMU 11.1.2 with KVM, one virtual PCI xHCI controller and USB2 root port. QMP presented both synthetic devices after guest readiness. No host USB passthrough.
+Scope: OGC Linux 9a22016bbd6a94abde3a533427b51b1c18833ebb with the selected-controller reservation, one-use initialization, coherent transfer arena and explicit seal patch. QEMU 11.1.2 with KVM, one virtual PCI xHCI controller and USB2 root port. QMP presented synthetic devices after guest readiness. No host USB passthrough.
 
 <!-- /evidence-record E-BIG45-XHCI-CLOSED-INGRESS-GUEST -->
 
