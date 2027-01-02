@@ -3347,7 +3347,9 @@ The ordinary trajectory first uses the existing packaged route's physical MENU p
 
 `--fujimod-run-document PATH` selects the declared run document and participates in the existing SDK/checkpoint input binding. For a still document that uses readback capture, build the viewer with `--define=fujimod_store=readback`; the default viewer uses the standard SDK. A changed SDK or run document requires its matching checkpoint qualification.
 
-The opt-in v2 still document reaches the installed Rust save entry, direct storage, callback entry and save return (E-SAVE-LIFECYCLE-V2-CALL-RETURN-150). Use the admitted RC0 prefix DAT (`acb0fbbb…ca8`) with this RAM package. The canonical stock DAT fails the package's preimage check at `0x0061c380`.
+The opt-in v2 still document reaches the installed Rust save entry, direct storage, callback entry and save return, and produces the same independently extracted JPEG as the retained facade (E-SAVE-LIFECYCLE-V2-CALL-RETURN-150). Use the admitted RC0 prefix DAT (`acb0fbbb…ca8`) with this RAM package. The canonical stock DAT fails the package's preimage check at `0x0061c380`.
+
+Card-backed lifecycle runs export `card-changes/card-changes.json` and `card-changes/card-changes.bin` next to `e2e-result.json`. The export records the terminal guest instruction count and checks the retained input image identity. Apply the delta to a copy with `fujimod-xm1-ram-push apply-card-changes COPY card-changes`, then read the copy with a FAT tool. The export does not advance the guest or write the input image.
 
 The protocol2 `save-lifecycle` scope retains real r4/r5/r11 and raw TCM registers alongside the existing event context. It samples source-bound allocator, producer, initializer, population, release, save, permission, storage-registration and completion seams. Unrelated SDK sites remain in the protocol stream without a speculative frame follow.
 

@@ -68,6 +68,7 @@ module EmulatorUsb
   , emulatorPreservationBegin
   , emulatorPreservationState
   , emulatorMediaState
+  , emulatorExportCardChanges
   , CaptureCommand (..)
   , emulatorCaptureCommand
   , SnapshotName (..)
@@ -898,6 +899,10 @@ emulatorMediaState :: Emulator -> IO (Either String MediaObservation)
 emulatorMediaState emulator = do
   fields <- rpc emulator (object ["command" .= String "media-state"])
   pure (parseMediaObservation (Object fields))
+
+emulatorExportCardChanges :: Emulator -> IO Value
+emulatorExportCardChanges emulator =
+  Object <$> rpc emulator (object ["command" .= String "media-export-changes"])
 
 emulatorReadMemory :: Emulator -> Word32 -> Int -> IO B.ByteString
 emulatorReadMemory emulator address count = do

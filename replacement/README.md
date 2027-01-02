@@ -580,9 +580,9 @@ Scope: Matched cold boots with the same FFSYS, run document, button plan and mod
 
 <!-- evidence-record E-SAVE-LIFECYCLE-V2-CALL-RETURN-150 -->
 
-E-SAVE-LIFECYCLE-V2-CALL-RETURN-150: On the opt-in v2 still route, both the retained and RAM-linked Rust save facade enter direct storage for bank 1 and task 18. Both reach the registered completion with input 0, return 1 with output status 0, and reach stock release return. The linked facade and callback entries are distinct from stock and match the installed package.
+E-SAVE-LIFECYCLE-V2-CALL-RETURN-150: On the opt-in v2 still route, the retained and RAM-linked Rust save facades enter direct storage for bank 1 and task 18. Both reach the registered completion with input 0, return 1 with output status 0, and reach stock release return. Each writes the same 787494-byte DSCF3096.JPG and leaves the existing JPEG unchanged. The modeled card deltas match across all 1548 changed sectors.
 
-Scope: Matched emulator boots of the RC0 prefix image with one shutter sequence and one bounded post-press window. Armed-site coverage is complete in both roles. The observer samples the status commit in the stock callback but has no equivalent site in the Rust callback.
+Scope: Matched emulator boots of the RC0 prefix image with one shutter sequence and one bounded post-press window. Armed-site coverage is complete in both roles. Independent FAT extraction and FFmpeg decode use each modeled card at the same instruction boundary as its terminal lifecycle snapshot. The linked facade and callback entries match the installed package.
 
 <!-- /evidence-record E-SAVE-LIFECYCLE-V2-CALL-RETURN-150 -->
 

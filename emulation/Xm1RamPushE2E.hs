@@ -1889,6 +1889,9 @@ runSession settings python runtime installedMedia adjustmentNand plan e2e = do
         preparation <- prepareLifecycleCapture output emulator
         writePrivateBytes (output </> "preparation.json") (BL.toStrict (encode preparation) <> "\n")
         witness <- runSaveLifecycle emulator output source program
+        cardChanges <- case emulationCardMode settings of
+          CardBacked _ -> Just <$> emulatorExportCardChanges emulator
+          Cardless -> pure Nothing
         observed <- readIORef (runnerObservations runner)
         let result = object
               [ "schema" .= (1 :: Int)
@@ -1904,7 +1907,7 @@ runSession settings python runtime installedMedia adjustmentNand plan e2e = do
               , "checks" .= object ["install" .= String "PASS","full_save" .= String "NOT_QUALIFIED","unload" .= String "NOT_RUN"]
               , "menu_receipts" .= catMaybes captured
               , "observations" .= (observed :: [ObservationRef]), "reads" .= windows
-              , "save_lifecycle" .= witness ]
+              , "save_lifecycle" .= witness, "card_changes" .= cardChanges ]
         writePrivateBytes (e2e </> "e2e-result.json") (BL.toStrict (encode result) <> "\n")
         pure (manifestPublications manifest)
   when (planUnload plan && carriesClassicChrome selected) $

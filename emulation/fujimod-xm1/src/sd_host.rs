@@ -538,6 +538,10 @@ impl SdHost {
         &self.card
     }
 
+    pub fn image(&self) -> Option<&MediaImage> {
+        self.image.as_ref()
+    }
+
     pub fn read_sectors(&self, first: SectorAddress, count: SectorCount) -> Result<MediaRead, String> {
         if !self.present()? {
             return Err("media read requires an inserted card".into());

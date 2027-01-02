@@ -26,7 +26,7 @@ use fujimod_emulator::board::bus::TransactionBatch;
 use fujimod_emulator::board::preservation::{
     PhysicalRange, Preservation, PreservationState, ProtectedRanges,
 };
-use fujimod_xm1::sd_host::{Backing, MediaImage, SectorAddress, SectorCount};
+use fujimod_xm1::sd_host::{Backing, MediaImage, SdHost, SectorAddress, SectorCount, card_geometry};
 use fujimod_xm1::nand_read::{RowAddress, RowCount};
 use fujimod_xm1::trace::{CAPTURE_OBSERVATION_BOUNDS, CaptureCursor, CaptureScope, CaptureSnapshot, Hit, InstructionCount, PauseId, SiteRead, parse_site_reads, TaskCapture};
 use serde::{Deserialize, Serialize};
@@ -594,6 +594,7 @@ enum Request {
     /// pointer when it lies inside, so no live frame is overwritten.
     PaintCoreMemory { core: usize, address: u64, count: usize, value: u8 },
     MediaRead { first: SectorAddress, count: SectorCount },
+    MediaExportChanges,
     NandRead { first: RowAddress, count: RowCount },
     WatchBegin {
         ranges: Vec<[u64; 2]>, limit: usize,
@@ -676,6 +677,7 @@ enum RequestKind {
     ReadCoreMemory,
     PaintCoreMemory,
     MediaRead,
+    MediaExportChanges,
     NandRead,
     WatchBegin,
     WatchState,
@@ -744,6 +746,7 @@ impl Request {
             Request::ReadCoreMemory { .. } => RequestKind::ReadCoreMemory,
             Request::PaintCoreMemory { .. } => RequestKind::PaintCoreMemory,
             Request::MediaRead { .. } => RequestKind::MediaRead,
+            Request::MediaExportChanges => RequestKind::MediaExportChanges,
             Request::NandRead { .. } => RequestKind::NandRead,
             Request::WatchBegin { .. } => RequestKind::WatchBegin,
             Request::WatchState => RequestKind::WatchState,
@@ -808,6 +811,7 @@ struct Server {
     key: BootKey,
     root: PathBuf,
     output: PathBuf,
+    sd_card_image: Option<PathBuf>,
     screenshots: Vec<Value>,
     watch: Option<Box<MemoryWatch>>,
     jpeg_observation: Option<JpegObservation>,
@@ -1664,7 +1668,7 @@ impl Server {
             return Err("installed observation must resume before guest execution or mutation".into());
         }
         let tail_request = matches!(&request, Request::CaptureObservationHits { .. } | Request::CaptureObservationAck { .. }
-            | Request::CaptureObservationState | Request::WatchState | Request::Finish
+            | Request::CaptureObservationState | Request::WatchState | Request::MediaExportChanges | Request::Finish
             | Request::ModalObservationReport | Request::ModalObservationEnd | Request::AfOwnershipEnd | Request::MachineFingerprint
             | Request::RenderStackDiagnosticReport | Request::RenderStackDiagnosticEnd | Request::StackObservation { .. }
             | Request::BoardClock);
@@ -2071,6 +2075,25 @@ impl Server {
             Request::MediaRead { first, count } => {
                 let read = self.bridge.machine.read_media(first, count)?;
                 json!({"first": read.first.0, "count": read.count.get(), "bytes": encode_hex(&read.bytes)})
+            }
+            Request::MediaExportChanges => {
+                let path = self.sd_card_image.as_deref().ok_or("card changes require a retained input image")?;
+                let machine = &self.bridge.machine;
+                let (sectors, dirty_bound) = card_geometry(&machine.document.sd_host()?)?;
+                let node = machine.session.node(&machine.document.sd.0)?;
+                let changes = machine.session.board.inspect_device::<SdHost, _>(node, |host| {
+                    if !host.present()? {
+                        return Err("card changes require the retained input card to be present".into());
+                    }
+                    let base = fujimod_xm1::sd_host::load_image(path, sectors, dirty_bound, Backing::Sparse)?;
+                    if host.image() != Some(&base.image) {
+                        return Err("card changes differ from the retained input image".into());
+                    }
+                    let output = self.output.join("card-changes");
+                    std::fs::create_dir(&output).map_err(|error| format!("{}: {error}", output.display()))?;
+                    fujimod_xm1::card_changes::record(&base.card, &base.image, host.card(), &output)
+                })?;
+                json!({"changes": changes, "instructions": machine.instructions()})
             }
             Request::NandRead { first, count } => {
                 let read = self.bridge.machine.read_nand(first, count)?;
@@ -2814,6 +2837,7 @@ fn drive() -> Result<(), String> {
         key,
         root,
         output: arguments.output,
+        sd_card_image: arguments.sd_card_image,
         screenshots: Vec::new(),
         watch: None,
         jpeg_observation: None,
@@ -3312,7 +3336,7 @@ mod tests {
             attachment: Attachment { pre_attach: Value::Null, device: Vec::new(), configuration: Vec::new() },
             checkpoint: Value::Null,
             key: BootKey { key: BootIdentity::new(b"", b"", b"", b"", None, b"synthetic-capture").key(), inputs: Value::Null },
-            root: output.clone(), output,
+            root: output.clone(), output, sd_card_image: None,
             screenshots: Vec::new(), watch: None, preservation: None,
             jpeg_observation: None, jpeg_observation_tail: None,
             key_log: Vec::new(), requests: RequestProfile::default(),
