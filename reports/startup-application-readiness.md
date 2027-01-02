@@ -36,6 +36,8 @@ Implementation: a schema-5 contract (`"application": {}` in the manifest) gives 
 
 The implemented settle check observes the joined receive staying open and the sampled readiness predicates holding through the interval. Its queue hooks sample task1's receive and release scope. They do not observe every queue1 send from other tasks or interrupt handlers. Replaying the receipt therefore checks that the joined receive did not return during settling, not that no sender attempted or posted work to queue1. That stronger condition needs a separate source-bound producer or publication witness on the linked image.
 
+The KD5b cold-SD link replaces both image4 message wrapper bodies. Its receive calls the selected root's `+0xc8` target at `0x72536c` and resumes at `0x725370`; `0x725378` is now a conditional branch and `0x725414` is undefined-instruction padding. Rebinding only the old contract's wrapper entry would miss the joined receive and packet release. The linked send wrapper selects `+0xac` for tasks and `+0xb0` for handlers, then calls at `0x725148`. Both domains' six send slots and receive slot branch into the owned bank. Bind a send-entry observation to the live root targets and the resolved queue object of the joined receive, rather than raw `r0 == 1` or just ring depth. `E-KD5B-QUEUE1-ENTRY-BYTES` establishes instruction identities, not execution during settling.
+
 ## 4. Owned units after J8
 
 ### J9 image5 initialization
