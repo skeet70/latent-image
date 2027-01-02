@@ -130,7 +130,7 @@ mkFixture = do
   pure (Fixture ((productionPaths root offline result)
     { usbTree = usb, portWaitNanoseconds = 1000000000, inputPins = []
     , withUsbWatch = \watch -> watch (takeMVar removed)
-    , verifyReaderBinding = pure (), readerExecutable = ReaderExecutable camera
+    , readerBinding = CheckReaderBinding (pure ()), readerExecutable = ReaderExecutable camera
     }) events before image removed)
 
 withFixture :: (Fixture -> IO ()) -> IO ()
@@ -420,6 +420,7 @@ runTests sweeper = do
   ownerWindow 90 AttachBlocked
   ownerWindow 91 AttachBlocked
   stopBeforePermit
+  abortDuringReaderBinding
   brokenCutOutput False
   brokenCutOutput True
   monitorUncertainDuringCut
@@ -605,6 +606,25 @@ stopBeforePermit = withFixture $ \fixture -> do
     bounded "stopping launch before permit" (takeMVar exited)
     observed <- readFile (eventFile fixture)
     assert (null observed) "a reader executed after disarm"
+
+abortDuringReaderBinding :: IO ()
+abortDuringReaderBinding = withFixture $ \fixture -> do
+  on <- onTime
+  started <- newEmptyMVar
+  release <- newEmptyMVar
+  done <- newEmptyMVar
+  commands <- newChan
+  notices <- newChan
+  let paths = (route fixture) {readerBinding = CheckReaderBinding (putMVar started () >> takeMVar release)}
+      run = expectStop (runStock paths (Pre on) (readChan commands) (writeChan notices)) >> putMVar done ()
+  bracket (forkIO run) killThread $ \_ -> do
+    bounded "reader binding started" (takeMVar started)
+    writeChan commands Abort
+    _ <- nextNotice notices isCut
+    _ <- nextNotice notices (== GroupGone)
+    writeChan commands CutReported
+    bounded "closing while reader binding is pending" (takeMVar done)
+    cameraReads fixture >>= \observed -> assert (null observed) "pending reader binding reached USB"
 
 brokenCutOutput :: Bool -> IO ()
 brokenCutOutput stall = withFixture $ \fixture -> do

@@ -1,6 +1,6 @@
 {-# LANGUAGE OverloadedStrings #-}
 module FujiAF.Big45Stock
-  ( Mode(..), EpochSeconds(..), StockPaths(..), Pin(..), ExpectedDigest(..), ReaderExecutable(..)
+  ( Mode(..), EpochSeconds(..), StockPaths(..), Pin(..), ExpectedDigest(..), ReaderExecutable(..), ReaderBinding(..)
   , productionPaths, runStock, module FujiAF.Big45Guard
   ) where
 
@@ -40,6 +40,7 @@ data Mode = Pre EpochSeconds | Post EpochSeconds FilePath (Maybe FilePath)
   deriving (Eq, Show)
 data Pin = Pin FilePath ExpectedDigest
   deriving (Eq, Show)
+data ReaderBinding = ReaderHeld | CheckReaderBinding (IO ())
 data StockPaths = StockPaths
   { workspace :: FilePath
   , offlineChecker :: FilePath
@@ -53,7 +54,7 @@ data StockPaths = StockPaths
   , groupReapWindow :: Nanoseconds
   , ownerReportWindowStock :: Nanoseconds
   , groupAttestation :: ProcessGroupID -> IO Bool
-  , verifyReaderBinding :: IO ()
+  , readerBinding :: ReaderBinding
   , readerExecutable :: ReaderExecutable
   }
 
@@ -85,10 +86,7 @@ productionPaths :: FilePath -> FilePath -> FilePath -> StockPaths
 productionPaths root offline result =
   StockPaths root offline "/sys/bus/usb/devices" selectedPort (20 * 1000000000) bootNanoseconds result pins
     (withRemovalWatch selectedPort) (Nanoseconds 5000000000) (Nanoseconds 30000000000) (const (pure True))
-    (do
-      actual <- sha256File boundReaderPath
-      require (ExpectedDigest actual == boundReaderDigest) "BIG45 bound reader digest differs from the reviewed host input"
-      throwIO (userError "BIG45 held: kernel usbdev_open can autoresume a replacement; terminal closure remains unqualified"))
+    ReaderHeld
     (ReaderExecutable boundReaderPath)
   where
     selectedPort = "5-2"
@@ -253,7 +251,9 @@ instance Aeson.FromJSON Restoration where
 
 runStock :: StockPaths -> Mode -> IO OperatorCommand -> (Notice -> IO ()) -> IO ()
 runStock paths mode command notice = do
-  verifyReaderBinding paths
+  verifyBinding <- case readerBinding paths of
+    ReaderHeld -> throwIO (userError "BIG45 held: kernel usbdev_open can autoresume a replacement; terminal closure remains unqualified")
+    CheckReaderBinding verify -> pure verify
   let ReaderExecutable executable = readerExecutable paths
   require (all isAbsolute [workspace paths, offlineChecker paths, resultDirectory paths, usbTree paths, executable]) "BIG45 stock paths must be absolute"
   present <- doesDirectoryExist (resultDirectory paths)
@@ -289,7 +289,10 @@ runStock paths mode command notice = do
         readChecked reader identity freezePlan (output "freeze") (output "freeze.log")
       normal reader = do
         require (fromInteger on < now && remaining > 0) "BIG45 stock ON time is outside the 12-minute sitting"
+        verifyBinding
+        requireReading reader
         ready <- checkInputs paths mode
+        requireReading reader
         identity <- waitForCamera reader paths
         writeIORef admitted (Just identity)
         runReads reader paths ready (verify identity) (readChecked reader identity)
