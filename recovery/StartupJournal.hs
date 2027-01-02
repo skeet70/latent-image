@@ -1,7 +1,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 module StartupJournal
   (StartupRecovery (..), StartupSlot (..), StartupGeneration (..), StartupRing (..), StartupWrap (..)
-  , startupJournal, startupAreaJournal, AreaCopy (..), areaCopies, CopyCheck (..), recordedCopies, copyCheck, startupSlots, startupRecoveryJson, loadJournalSites, generationSlot, statusName) where
+  , startupJournal, startupAreaJournal, AreaCopy (..), areaCopies, CopyCheck (..), recordedCopies, copyCheck, startupSlots, slotBytes, startupRecoveryJson, loadJournalSites, generationSlot, statusName) where
 
 import Control.Monad (forM, unless, when)
 import Data.Aeson (FromJSON (..), Result (..), ToJSON (..), Value (..), eitherDecodeStrict', fromJSON, object, withObject, (.:), (.=))

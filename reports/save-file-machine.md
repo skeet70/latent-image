@@ -97,6 +97,8 @@ Naming (`0x011d5aac`, append flag 0 and kind not 7): `0x011d59f4` calls `0x70fbf
 
 Cancel (`0x011d5714`, event 7) closes an open file without completing (state 3, then idle on its close result), turns a pending close into close-then-delete (state 4), and in idle deletes the last saved file. The facade's completion `0x00e4e5dc(result)` stores 0, 1 (result -4) or 2 at `0x0154d970` and, when the task word `0x0155ccb8` is set, sets flag `0x10` on it through `0x724558`.
 
+On the guarded FAT publication pair, the file-data write completes with status `0x00`. The directory-sector error reaches the client on close: raw `0x10`, translated and delivered `0x05`. The later save is refused on open: raw `0x28`, translated and delivered `0x0f`, with no later observed user-volume write. Both outcomes deliver the same statuses, despite the new JPEG being absent in one and decodable in the other. The faulted runs retain journal generations 3 and 4; generation 5 belongs to the separate clean playback (`E-FAT-PUBLICATION-CLOSE-STATUS`).
+
 ## Owned extent
 
 `[0x011d5090,0x011d5df8)`: 29 functions, the event and state tables and the five extension strings. The owned link keeps the two tables at `0x011d5d44` and `0x011d5dac`, whose addresses the record holds, and branch veneers at the seven called entries and the five callbacks; the handlers and state lists move. Retained calls: registry `0x6e27ac`, `0x6e2808`, `0x6e2b80`; file service `0x71c648`, `0x71c75c`, `0x71c7bc`, `0x71c8d8`, `0x71c938`, `0x70f430`; report `0x726c74`; name `0x70fbfc`, prefix mode `0x70f790`, property `0x69f8fc`; `strcpy` `0x721b04`, `strcat` `0x721bac`, `memcpy` `0x722054`.

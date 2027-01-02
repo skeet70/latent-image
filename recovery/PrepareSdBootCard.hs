@@ -17,6 +17,7 @@ import qualified FujiAF.Host as H
 import PlaybackJournal (JournalRecovery (..), PlaybackSample (..), StartupLayout (..), StartupSample (..), bindStartupLayout, playbackSeed, recoverJournal, startupSeed)
 import Replacement.FixedImage.Record (BuildId (..))
 import StartupJournal (AreaCopy (..), StartupGeneration (..), StartupRecovery (..), areaCopies, copyCheck, loadJournalSites, recordedCopies, startupAreaJournal, startupJournal, startupRecoveryJson)
+import qualified StartupJournal as Startup
 import SdBootCard
 import System.Directory (canonicalizePath, doesPathExist)
 import System.Environment (getArgs)
@@ -34,6 +35,7 @@ usage = unlines
   , "       prepare-sd-boot-card settings-repair BY_ID_DEVICE SECTORS"
   , "       prepare-sd-boot-card journal-seed [startup] OUTPUT"
   , "       prepare-sd-boot-card journal-recover CARD_PREFIX"
+  , "       prepare-sd-boot-card journal-inspect-slots [--sites SITES] SLOT_A SLOT_B"
   , "       prepare-sd-boot-card journal-plan CARD_PREFIX [WRITES]"
   , "       prepare-sd-boot-card journal-compare PREPARED_PREFIX PREFIX_SHA256 BUILD_ID READBACK_PREFIX"
   , "       prepare-sd-boot-card verify CARD_OR_PREFIX FFBOOT_SHA256 FFSYS_SHA256 [FOLDER/NAME=SHA256 ...]"
@@ -50,6 +52,7 @@ usage = unlines
   , "copy of the whole slot in the place of one that is not."
   , "journal-seed creates the playback or startup experiment's two-slot seed."
   , "journal-recover selects the latest complete telemetry record from a regular card prefix file."
+  , "journal-inspect-slots decodes two regular 4096-byte slot files without checking the card or its layout."
   , "journal-plan writes the startup journal's gate plan: the slots, their seed digests and the ordered write LBAs."
   , "journal-compare checks a startup readback against the reviewed prefix and permits changes only in its newer slot"
   , "and in the area's slots, which must be ours and one settings slot whole. It compares each slot's copy in the area."
@@ -226,6 +229,22 @@ journalRecover args = do
       case startupJournal sites bytes of
         Right decoded -> BL.putStrLn (encode (uncurry withSource (newerRecovery sites bytes decoded)))
         Left _ -> either H.failH reportJournal (recoverJournal bytes)
+    _ -> H.failH usage
+
+journalInspectSlots :: [String] -> IO ()
+journalInspectSlots args = do
+  (sitesPath, rest) <- sitesArgument args
+  case rest of
+    [pathA, pathB] -> do
+      first <- H.readRegular Startup.slotBytes pathA
+      second <- H.readRegular Startup.slotBytes pathB
+      unless (B.length first == Startup.slotBytes && B.length second == Startup.slotBytes)
+        (H.failH "journal inspection requires two complete slot files")
+      sites <- maybe (pure M.empty) loadJournalSites sitesPath
+      BL.putStrLn (encode (object
+        [ "scope" .= ("raw-slot-evidence" :: String)
+        , "journal" .= startupRecoveryJson (Startup.startupSlots sites first second)
+        ]))
     _ -> H.failH usage
 
 -- | The file's journal, or the area's if that one reached a later generation.
@@ -479,6 +498,7 @@ run ("journal-plan" : rest) = journalPlan rest
 run ["journal-seed", output] = writePrefix output playbackSeed
 run ["journal-seed", "startup", output] = writePrefix output startupSeed
 run ("journal-recover" : rest) = journalRecover rest
+run ("journal-inspect-slots" : rest) = journalInspectSlots rest
 run ("journal-compare" : rest) = journalCompare rest
 run ("verify" : card : bootDigest : systemDigest : dcim) = do
   bytes <- withBinaryFile card ReadMode (`B.hGet` prefixLimit)
