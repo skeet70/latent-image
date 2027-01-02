@@ -1910,6 +1910,14 @@ Scope: Exact FFBOOT 538be635f245919c5f4db6e315124f69a07d8765027fcc544d06bee89ab6
 
 `root-telemetry-check rtb4-guard-normal STAGED_JSON FFBOOT FFSYS READ_ARCHIVE_DIR` checks the one-pass `journal.v1` against the 71 planned windows and the digests of the captured payloads in `ram/`. A normal result requires Root's `CleanupIntent` with successful in-range registration, the three ordered core-0 guard admissions, and a pristine core 1. It checks an offline archive, not physical attachment identity. `rtb4-guard` still decodes captured RAM without classifying it as the normal route.
 
+<!-- evidence-record E-BIG45-OGC-KVM-XHCI-BOOT -->
+
+E-BIG45-OGC-KVM-XHCI-BOOT: Under virtual xHCI in an isolated KVM guest, a kernel probe claimed one newly attached, already-active synthetic FTDI interface without a usbfs device-number open. The independent QEMU backend received exactly the fixed 11-byte request and supplied the 10-byte reply read by the guest. A second independent nonzero read returned EALREADY and the backend received no further payload.
+
+Scope: Packaged OGC kernel 7.3.9-ogc1.1.fc45.x86_64 and the exact test module 4fcfd2f6aadbbe87f9cd9f3debf5d41b791b8b08c90147e62606292577e69844; one QEMU-only 0403:6001 RTB4-T1-SYNTH-A attachment. The module compares cached USB descriptors, takes an active-only PM reference and claims the interface before issuing its closed bulk pair. The VM has no host USB passthrough or network. This is a healthy single-attachment exchange, not a camera-protocol read.
+
+<!-- /evidence-record E-BIG45-OGC-KVM-XHCI-BOOT -->
+
 <!-- evidence-record E-XM1-WHOLE-ROOT-TASK1-NATIVE-SD-150 -->
 
 E-XM1-WHOLE-ROOT-TASK1-NATIVE-SD-150: On the guarded whole-Root SD lineage, the owned Task1 startup and event loop plus its owned pump match the retained Task1 on the configured native SD shooting-to-MENU route. Initialization matches, 407 observed Task1 edges agree by semantic label, the normal queue receive remains blocked over a 1000000-instruction sample, and the MENU/OK press and release each pass through the expected queue, pump and return. Each image receives 18 new graphics acknowledgments and renders the same shooting menu.

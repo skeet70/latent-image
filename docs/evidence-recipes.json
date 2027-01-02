@@ -15862,5 +15862,34 @@
       {"name":"sd_writes","path":"private-data/scratch/main/runs/20270102T004237Z-rtb4-guard-native-read/result/application.json","pointer":["sd_after","accepted_writes"],"expected":0},
       {"name":"control_count","path":"private-data/scratch/main/runs/20270102T004634Z-rtb4-guard-abi-cases/result/verdict.json","pointer":["passed"],"operation":"length","expected":9}
     ]
+  },
+  {
+    "id": "E-BIG45-OGC-KVM-XHCI-BOOT",
+    "claim": "Under virtual xHCI in an isolated KVM guest, a kernel probe claimed one newly attached, already-active synthetic FTDI interface without a usbfs device-number open. The independent QEMU backend received exactly the fixed {{out_bytes}}-byte request and supplied the {{in_bytes}}-byte reply read by the guest. A second independent nonzero read returned EALREADY and the backend received no further payload.",
+    "scope": "Packaged OGC kernel {{kernel}} and the exact test module {{module_sha256}}; one QEMU-only {{profile}} attachment. The module compares cached USB descriptors, takes an active-only PM reference and claims the interface before issuing its closed bulk pair. The VM has no host USB passthrough or network. This is a healthy single-attachment exchange, not a camera-protocol read.",
+    "notes": "No replacement, same-object reset, suspend, pending-transfer retirement or acquisition USB-bus census was exercised. The fixed pair does not qualify controller retirement, installed-host deployment of the probe, or physical admission.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/Rtb4T1GuestProbe/inputs/Kbuild",
+      "private-data/scratch/Rtb4T1GuestProbe/inputs/rtb4_t1_probe.c",
+      "private-data/scratch/Rtb4T1VmFixture/inputs/control.pl",
+      "private-data/scratch/Rtb4T1VmFixture/inputs/fixed-pair-vm.sh",
+      "private-data/scratch/Rtb4T1VmFixture/inputs/init",
+      "private-data/scratch/Rtb4T1VmFixture/inputs/read-probe.c",
+      "private-data/scratch/main/runs/20270102T011811Z-rtb4-t1-fixed-pair/result/backend-in.bin",
+      "private-data/scratch/main/runs/20270102T011811Z-rtb4-t1-fixed-pair/result/backend-out.bin",
+      "private-data/scratch/main/runs/20270102T011811Z-rtb4-t1-fixed-pair/result/guest.log",
+      "private-data/scratch/main/runs/20270102T011811Z-rtb4-t1-fixed-pair/result/verdict.json",
+      "private-data/scratch/main/runs/20270102T011900Z-rtb4-t1-fixed-pair-evidence/result/source-sha256.txt"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/main/runs/20270102T011900Z-rtb4-t1-fixed-pair-evidence/result/verdict.json","pointer":["firmware_sha256"],"expected":null},
+      {"name":"verdict","path":"private-data/scratch/main/runs/20270102T011811Z-rtb4-t1-fixed-pair/result/verdict.json","pointer":["verdict"],"expected":"fixed-pair-passed"},
+      {"name":"out_bytes","path":"private-data/scratch/main/runs/20270102T011811Z-rtb4-t1-fixed-pair/result/verdict.json","pointer":["backend_out_bytes"],"expected":11},
+      {"name":"in_bytes","path":"private-data/scratch/main/runs/20270102T011811Z-rtb4-t1-fixed-pair/result/verdict.json","pointer":["backend_in_bytes"],"expected":10},
+      {"name":"kernel","path":"private-data/scratch/main/runs/20270102T011811Z-rtb4-t1-fixed-pair/result/verdict.json","pointer":["expected_guest_kernel"],"expected":"7.3.9-ogc1.1.fc45.x86_64"},
+      {"name":"module_sha256","path":"private-data/scratch/main/runs/20270102T011811Z-rtb4-t1-fixed-pair/result/verdict.json","pointer":["module_sha256"],"expected":"4fcfd2f6aadbbe87f9cd9f3debf5d41b791b8b08c90147e62606292577e69844"},
+      {"name":"profile","path":"private-data/scratch/main/runs/20270102T011811Z-rtb4-t1-fixed-pair/result/verdict.json","pointer":["synthetic_profile"],"expected":"0403:6001 RTB4-T1-SYNTH-A"}
+    ]
   }
 ]
