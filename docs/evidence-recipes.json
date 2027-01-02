@@ -16078,7 +16078,7 @@
   },
   {
     "id": "E-BIG45-XHCI-ATTACHMENT-LEASE-GUEST",
-    "claim": "The reserved virtual USB2 owner bound one file description to the admitted FF80 device and refused a second open and a mutating frame in the identity control. The native reader matched its expected epoch against the profile on that same file description. The mismatched-epoch control stopped before any vendor request. The healthy reader captured the config and {{native_windows}} synthetic RAM windows; its {{native_arena_trbs}} control-data and bulk TRBs shared one nonzero DMA address. The independent phase snapshot distinguishes enumeration, first owner submission, seal and fault by epoch. Unplug after seal retired epoch 1 through its matched Disable Slot event. The replacement remained unenumerated until the exact epoch 2 grant, then enumerated once without a reader transfer. In the interrupted run abort returned before the pending bulk reply and reported uncertain drain; the late successful event left epoch 1 faulted. The same epoch 2 grant was refused and the replacement remained unenumerated.",
+    "claim": "The reserved virtual USB2 owner bound one file description to the admitted FF80 device and refused a second open and a mutating frame in the identity control. The native reader checked the expected epoch on that same file description; a mismatch sent no vendor request. The healthy reader captured the config and {{native_windows}} synthetic RAM windows; its {{native_arena_trbs}} control-data and bulk TRBs shared one nonzero DMA address. The Haskell cut guard observed the owner's pinned controller attributes and requested a normal cut on seal and an abnormal cut on fault. Unplug after seal retired epoch 1 through its matched Disable Slot event. Through the controller owner, the exact epoch 2 grant then admitted the previously unenumerated replacement once without a reader transfer. With an interrupted bulk IN, abort returned before the pending reply and reported uncertain drain; the late successful event left epoch 1 faulted. The same epoch 2 grant was refused and the replacement remained unenumerated.",
     "scope": "OGC Linux 9a22016bbd6a94abde3a533427b51b1c18833ebb with the built-in reserved xHCI owner and file-description lease patch. QEMU 11.1.2 with KVM and a local synthetic USB redirection peer at 480 Mb/s with 512-byte bulk endpoints. The independent synthetic peer served fixture bytes, not a stock baseline. No firmware, physical USB passthrough or camera.",
     "notes": "Submission is not a reply and seal is not retirement. Quarantine refuses controller commands, including the cancellation commands a blocking USB-core drain would require. A faulted reader returns without that drain; pending URB ownership survives until callback and the arena stays reserved. The controlled rollover is in the same kernel boot, after a healthy matched retirement. It is not restart authority or proof of the three-stage packet, independent cut, physical ingress or DMA containment.",
     "camera_state_change": "none",
@@ -16104,26 +16104,30 @@
       "private-data/scratch/main/inputs/rtb4-ogc-epoch-smoke.sh",
       "private-data/scratch/main/inputs/rtb4-usbredir-stage-peer.rs",
       "private-data/scratch/BodyBPump/inputs/task1-g1-plan.json",
-      "private-data/scratch/main/runs/20270102T163018Z-rtb4-epoch-wire/result/normal.serial",
-      "private-data/scratch/main/runs/20270102T163018Z-rtb4-epoch-wire/result/hold.serial",
       "private-data/scratch/main/runs/20270102T163018Z-rtb4-epoch-wire/result/mismatch.serial",
-      "private-data/scratch/main/runs/20270102T163018Z-rtb4-epoch-wire/result/normal.peer",
-      "private-data/scratch/main/runs/20270102T163018Z-rtb4-epoch-wire/result/hold.peer",
       "private-data/scratch/main/runs/20270102T163018Z-rtb4-epoch-wire/result/mismatch.peer",
-      "private-data/scratch/main/runs/20270102T163018Z-rtb4-epoch-wire/result/normal.xhci",
-      "private-data/scratch/main/runs/20270102T163018Z-rtb4-epoch-wire/result/hold.xhci",
-      "private-data/scratch/main/runs/20270102T163018Z-rtb4-epoch-wire/result/mismatch.xhci"
+      "private-data/scratch/main/runs/20270102T163018Z-rtb4-epoch-wire/result/mismatch.xhci",
+      "private-data/scratch/main/inputs/rtb4-controller-guest-smoke",
+      "private-data/scratch/main/inputs/Rtb4ControllerGuestMain.hs",
+      "private-data/scratch/main/inputs/rtb4-ogc-controller-smoke.sh",
+      "private-data/scratch/main/runs/20270102T164356Z-rtb4-controller-wire/result/normal.serial",
+      "private-data/scratch/main/runs/20270102T164356Z-rtb4-controller-wire/result/hold.serial",
+      "private-data/scratch/main/runs/20270102T164356Z-rtb4-controller-wire/result/normal.peer",
+      "private-data/scratch/main/runs/20270102T164356Z-rtb4-controller-wire/result/hold.peer",
+      "private-data/scratch/main/runs/20270102T164356Z-rtb4-controller-wire/result/normal.xhci",
+      "private-data/scratch/main/runs/20270102T164356Z-rtb4-controller-wire/result/hold.xhci"
     ],
     "facts": [
       {"name":"firmware_sha256","path":"private-data/scratch/main/runs/20270102T154940Z-rtb4-ogc-reader-cut-wire/result/verdict.json","pointer":["firmware_sha256"],"expected":null},
       {"name":"normal","path":"private-data/scratch/main/runs/20270102T154940Z-rtb4-ogc-reader-cut-wire/result/verdict.json","pointer":["normal"],"expected":{"identity":true,"retirement":"retired","matched_disable_slot":true,"replacement_enumerated":false,"arena_trbs":12}},
       {"name":"interrupted","path":"private-data/scratch/main/runs/20270102T154940Z-rtb4-ogc-reader-cut-wire/result/verdict.json","pointer":["interrupted"],"expected":{"bulk_in_held":true,"stop_visible_before_reply":true,"successful_late_event":true,"retirement":"fault","replacement_enumerated":false}},
-      {"name":"phase","path":"private-data/scratch/main/runs/20270102T163018Z-rtb4-epoch-wire/result/verdict.json","pointer":["phase"],"expected":{"before_arm":"0 awaiting-read","after_enumeration":"1 awaiting-read","pending_owner_transfer":"1 submitted","after_abort_before_join":"1 fault","after_normal_seal":"1 sealed"}},
-      {"name":"native_normal","path":"private-data/scratch/main/runs/20270102T163018Z-rtb4-epoch-wire/result/verdict.json","pointer":["normal"],"expected":{"native_config_reads":1,"native_ram_windows":20,"first_window_bytes_checked":248,"retired_epoch":1,"matched_disable_slot":true,"replacement_before_grant":false,"replacement_epoch":2,"replacement_slot_enables":1,"arena_trbs":96}},
-      {"name":"native_interrupted","path":"private-data/scratch/main/runs/20270102T163018Z-rtb4-epoch-wire/result/verdict.json","pointer":["interrupted"],"expected":{"bulk_in_held":true,"native_return_before_reply":true,"software_drain":"uncertain","successful_late_event":true,"faulted_epoch":1,"exact_next_grant_refused":true,"replacement_enumerated":false}},
+      {"name":"protected_controller","path":"private-data/scratch/main/runs/20270102T164356Z-rtb4-controller-wire/result/verdict.json","pointer":["protected_controller"],"expected":{"normal_cut":"seal","interrupted_cut":"fault","rollover_from_matched_epoch":true}},
+      {"name":"phase","path":"private-data/scratch/main/runs/20270102T164356Z-rtb4-controller-wire/result/verdict.json","pointer":["phase"],"expected":{"before_arm":"0 awaiting-read","after_enumeration":"1 awaiting-read","pending_owner_transfer":"1 submitted","after_abort_before_join":"1 fault","after_normal_seal":"1 sealed"}},
+      {"name":"native_normal","path":"private-data/scratch/main/runs/20270102T164356Z-rtb4-controller-wire/result/verdict.json","pointer":["normal"],"expected":{"native_config_reads":1,"native_ram_windows":20,"first_window_bytes_checked":248,"retired_epoch":1,"matched_disable_slot":true,"replacement_before_grant":false,"replacement_epoch":2,"replacement_slot_enables":1,"arena_trbs":96}},
+      {"name":"native_interrupted","path":"private-data/scratch/main/runs/20270102T164356Z-rtb4-controller-wire/result/verdict.json","pointer":["interrupted"],"expected":{"bulk_in_held":true,"native_return_before_reply":true,"software_drain":"uncertain","successful_late_event":true,"faulted_epoch":1,"exact_next_grant_refused":true,"replacement_enumerated":false}},
       {"name":"mismatch","path":"private-data/scratch/main/runs/20270102T163018Z-rtb4-epoch-wire/result/verdict.json","pointer":["mismatch"],"expected":{"expected":2,"admitted":1,"refused":true,"vendor_requests":0,"faulted_epoch":1}},
-      {"name":"native_windows","path":"private-data/scratch/main/runs/20270102T163018Z-rtb4-epoch-wire/result/verdict.json","pointer":["normal","native_ram_windows"]},
-      {"name":"native_arena_trbs","path":"private-data/scratch/main/runs/20270102T163018Z-rtb4-epoch-wire/result/verdict.json","pointer":["normal","arena_trbs"]}
+      {"name":"native_windows","path":"private-data/scratch/main/runs/20270102T164356Z-rtb4-controller-wire/result/verdict.json","pointer":["normal","native_ram_windows"]},
+      {"name":"native_arena_trbs","path":"private-data/scratch/main/runs/20270102T164356Z-rtb4-controller-wire/result/verdict.json","pointer":["normal","arena_trbs"]}
     ]
   },
   {

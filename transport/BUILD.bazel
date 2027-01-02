@@ -333,6 +333,21 @@ haskell_library(
     ],
 )
 
+haskell_library(
+    name = "rtb4-xhci-owner",
+    srcs = ["FujiAF/Rtb4XhciOwner.hsc"],
+    ghcopts = _GHCOPTS,
+    src_strip_prefix = ".",
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":rtb4-cut-guard",
+        ":rtb4-packet-authority",
+        "//host:base",
+        "//host:bytestring",
+        "//host:unix",
+    ],
+)
+
 haskell_test(
     name = "rtb4-packet-authority-tests",
     srcs = ["Rtb4PacketAuthorityTest.hs"],
