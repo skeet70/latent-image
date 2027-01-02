@@ -3,7 +3,7 @@
 module Main (main) where
 
 import Control.Concurrent (forkFinally, newEmptyMVar, putMVar, readMVar, takeMVar, throwTo)
-import Control.Exception (AsyncException(ThreadKilled), IOException, bracket, fromException, throwIO, try)
+import Control.Exception (AsyncException(ThreadKilled), IOException, bracket, finally, fromException, throwIO, try)
 import Control.Monad ((>=>), forM_, unless, void, when)
 import qualified Data.Aeson as J
 import qualified Data.Aeson.KeyMap as K
@@ -102,6 +102,31 @@ spendControls root = do
     expired <- A.withOriginalProvision reviewed fd inert neverObserve pure >>= right
     A.startPacket expired >>= check "an abandoned original cannot be recovered from an unused slot" . failed A.OriginalGrantConsumed
     check "abandonment did not need a durable spend" . not =<< doesPathExist (absentPath </> "spent")
+
+  let await label action = timeout 2000000 action >>= maybe (fail label) pure
+      issuedPath = root </> "issued-owner-left"
+  slot issuedPath $ \fd -> do
+    (owner, grant) <- right =<< A.withOriginalProvision reviewed fd inert neverObserve (\provision -> do
+      owner <- A.startPacket provision >>= right
+      grant <- A.claimNextStage owner >>= right
+      pure (owner, grant))
+    await "scope exit must stop an outstanding grant" (A.awaitStageStop grant)
+    A.completeStage owner grant >>= check "an escaped grant cannot start its reader" . failed A.WrongStageGrant
+    A.claimNextStage owner >>= check "an escaped authority cannot grant a stage" . failed A.StageUnavailable
+    check "scope exit does not undo the durable spend" =<< doesPathExist (issuedPath </> "spent")
+
+  let spendingPath = root </> "owner-left-during-spend"
+  slot spendingPath $ \fd -> do
+    synced <- newEmptyMVar
+    release <- newEmptyMVar
+    result <- newEmptyMVar
+    let pause boundary = when (boundary == A.MarkerDurable) (putMVar synced () >> takeMVar release)
+    (right =<< A.withOriginalProvision reviewed fd pause neverObserve (\provision -> do
+      void (forkFinally (A.startPacket provision) (putMVar result))
+      await "spend must reach durable publication" (takeMVar synced))) `finally` putMVar release ()
+    late <- await "late spend result" (takeMVar result) >>= either throwIO pure
+    check "a finish after scope exit cannot mint authority" (failed A.OriginalGrantConsumed late)
+    check "late spend does not remove its marker" =<< doesPathExist (spendingPath </> "spent")
 
   let intended = root </> "original-slot"
       replacement = root </> "reused-descriptor"

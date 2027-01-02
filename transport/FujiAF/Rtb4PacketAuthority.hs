@@ -57,10 +57,20 @@ reviewedPacket body digest attempt
 data SpendBoundary = MarkerCreated | MarkerDurable deriving (Eq, Show)
 
 data OriginalProvision = OriginalProvision
-  !ReviewedPacket !(MVar (Maybe Fd)) !(SpendBoundary -> IO ()) !(StageGrant -> IO (Maybe StageRoute))
+  !ReviewedPacket !(MVar ProvisionState) !(SpendBoundary -> IO ()) !(StageGrant -> IO (Maybe StageRoute))
 
-takeSlot :: MVar (Maybe Fd) -> IO (Maybe Fd)
-takeSlot slot = modifyMVar slot (\held -> pure (Nothing, held))
+data ProvisionState = Unspent !Fd | Spent | Issued !PacketAuthority | Released
+
+takeSlot :: MVar ProvisionState -> IO (Maybe Fd)
+takeSlot slot = modifyMVar slot $ \case
+  Unspent pinned -> pure (Spent, Just pinned)
+  state -> pure (state, Nothing)
+
+releaseProvision :: MVar ProvisionState -> IO ()
+releaseProvision slot = modifyMVar slot (\held -> pure (Released, held)) >>= \case
+  Unspent pinned -> closeFd pinned
+  Issued authority -> stopPacket authority
+  _ -> pure ()
 
 -- The supervisor supplies a protected slot and a nonrenewable original grant.
 withOriginalProvision :: ReviewedPacket -> Fd -> (SpendBoundary -> IO ())
@@ -73,9 +83,9 @@ withOriginalProvision packet (Fd fd) checkOriginal route action = mask $ \restor
       inspected <- tryIO (validate pinned) `onException` closeFd pinned
       case inspected of
         Right True -> do
-          slot <- newMVar (Just pinned)
+          slot <- newMVar (Unspent pinned)
           Right <$> restore (action (OriginalProvision packet slot checkOriginal route))
-            `finally` (takeSlot slot >>= mapM_ closeFd)
+            `finally` releaseProvision slot
         _ -> closeFd pinned >> pure (Left UnprotectedSlot)
   where
     validate pinned = do
@@ -155,7 +165,10 @@ startPacket (OriginalProvision packet slot checkOriginal route) = mask $ \restor
         Left failure -> pure (Left (SpendUncertain failure))
         Right () -> do
           state <- newMVar (Ready StockPre [])
-          pure (Right (PacketAuthority packet state route))
+          let authority = PacketAuthority packet state route
+          modifyMVar slot $ \case
+            Spent -> pure (Issued authority, Right authority)
+            current -> pure (current, Left OriginalGrantConsumed)
   where
     spend parent@(Fd dir) = withCString "spent" $ \name -> do
       let flags = cloexec .|. create .|. exclusive .|. noFollow .|. writeOnly
