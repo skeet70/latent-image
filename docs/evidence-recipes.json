@@ -7330,6 +7330,31 @@
     ]
   },
   {
+    "id": "E-XM1-NATIVE-SD-OWNED-SAVE-150",
+    "claim": "The emulated X-M1 boots the APP1b stock-settings twin and its child FFBOOT {{candidate_boot}} from ROM SD. The child stages the Rust DCF, EXIF and save file-machine code in place. Both runs reach the EXIF header, file-machine entry and DCF post-close site after one ordinary shutter sequence. They save the same {{jpeg_bytes}}-byte DSCF3096.JPG with an identical decoded frame, leaving the three existing photographs unchanged.",
+    "scope": "Matched cold boots with the same FFSYS, run document, button plan and modeled v2 still result. The bridge's filter-write and still-START comparator matches. Changed SD sector ranges match, but the overall changed-sector bytes differ.",
+    "notes": "The differing sector bytes have not been localized. This is one emulated save in an existing folder with stock capture and file backend, not a result on SHOT0, a physical-media equality claim or a release gate.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/main/runs/20270102T100018Z-app1-owned-save-cold-replay/result/dcf-link.json",
+      "private-data/scratch/main/runs/20270102T100018Z-app1-owned-save-cold-replay/result/exif-link.json",
+      "private-data/scratch/main/runs/20270102T100018Z-app1-owned-save-cold-replay/result/file-link.json",
+      "private-data/scratch/main/runs/20270102T100018Z-app1-owned-save-cold-replay/result/parent/run.json",
+      "private-data/scratch/main/runs/20270102T100018Z-app1-owned-save-cold-replay/result/parent/card-changes.json",
+      "private-data/scratch/main/runs/20270102T100018Z-app1-owned-save-cold-replay/result/candidate/card-changes.json",
+      "private-data/scratch/main/runs/20270102T100018Z-app1-owned-save-cold-replay/result/candidate/decoded-frame.txt"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/main/runs/20270102T100018Z-app1-owned-save-cold-replay/result/candidate/run.json","pointer":["inputs","dat"]},
+      {"name":"candidate_boot","path":"private-data/scratch/main/runs/20270102T100018Z-app1-owned-save-cold-replay/result/verdict.json","pointer":["boot_sha256"]},
+      {"name":"jpeg_bytes","path":"private-data/scratch/main/runs/20270102T100018Z-app1-owned-save-cold-replay/result/verdict.json","pointer":["photo","bytes"]},
+      {"name":"same_jpeg","path":"private-data/scratch/main/runs/20270102T100018Z-app1-owned-save-cold-replay/result/verdict.json","pointer":["same_jpeg"],"expected":true},
+      {"name":"same_decoded_frame","path":"private-data/scratch/main/runs/20270102T100018Z-app1-owned-save-cold-replay/result/verdict.json","pointer":["same_decoded_frame"],"expected":true},
+      {"name":"filter_start_match","path":"private-data/scratch/main/runs/20270102T100018Z-app1-owned-save-cold-replay/result/verdict.json","pointer":["filter_start_match"],"expected":true},
+      {"name":"same_card_sector_changes","path":"private-data/scratch/main/runs/20270102T100018Z-app1-owned-save-cold-replay/result/verdict.json","pointer":["same_card_sector_changes"],"expected":false}
+    ]
+  },
+  {
     "id": "E-XM1-STILL-MODE-ZERO-CONTRACT-150",
     "claim": "Stock and linked X-M1 1.50 capture call the {{request_bytes}}-byte geometry request copy with the same source and destination, successfully register subscriber {{subscriber}} through descriptor {{descriptor}} on IRQ{{line}}, and issue {{filter_count}} identical admitted filter write. The sampled request bytes match. For the mode zero row {{row}}, both sample the same nonzero request+0xc8 word at runtime {{runtime}} plus 0xe8 before it supplies control bit 24. The {{program_count}} sampled raster writes match in order: programmed RAW {{raw_extent}}, pitch word {{raw_pitch}}, and color {{color_extent}}, pitch word {{color_pitch}}. Both refuse START word {{start_value}}, before completion or any SD write command. Stock's subscriber reads and writes back status {{status_word}} and dispatches the copied callback. The archived linked strict-filter request's callback sends event {{callback_event}} to the task waiting on mask {{wait_mask}}.",
     "scope": "Stock image 4 and 5 bytes checked against x70view {{decomp}}. The matched pair runs ordinary half/full shutter input in FujiMod under the unchanged second-filter-save-software-v1 profile. Observer stock and composed roles retain {{stock_events}} and {{linked_events}} events with no dropped or pending events at the stop. The request snapshot and selected operands are bound, not the copied runtime destination; other RAM contexts are incomplete. The sensor and capture timing are scenario inputs.",

@@ -570,6 +570,14 @@ Scope: Three matched cold, lens-absent s1-s2 contact sequences on SourceBit0. Th
 
 <!-- /evidence-record E-SECOND-FILTER-V2-STOCK-SAVE-150 -->
 
+<!-- evidence-record E-XM1-NATIVE-SD-OWNED-SAVE-150 -->
+
+E-XM1-NATIVE-SD-OWNED-SAVE-150: The emulated X-M1 boots the APP1b stock-settings twin and its child FFBOOT 87732ea6d93ef33537247c6aba5157c3246ff2a9b9e20e2d927c911af2b12f6b from ROM SD. The child stages the Rust DCF, EXIF and save file-machine code in place. Both runs reach the EXIF header, file-machine entry and DCF post-close site after one ordinary shutter sequence. They save the same 787494-byte DSCF3096.JPG with an identical decoded frame, leaving the three existing photographs unchanged.
+
+Scope: Matched cold boots with the same FFSYS, run document, button plan and modeled v2 still result. The bridge's filter-write and still-START comparator matches. Changed SD sector ranges match, but the overall changed-sector bytes differ.
+
+<!-- /evidence-record E-XM1-NATIVE-SD-OWNED-SAVE-150 -->
+
 <!-- evidence-record E-XM1-STILL-MODE-ZERO-CONTRACT-150 -->
 
 E-XM1-STILL-MODE-ZERO-CONTRACT-150: Stock and linked X-M1 1.50 capture call the 240-byte geometry request copy with the same source and destination, successfully register subscriber 0x00da2630 through descriptor 54 on IRQ61, and issue 1 identical admitted filter write. The sampled request bytes match. For the mode zero row 0x00da52c0, both sample the same nonzero request+0xc8 word at runtime 0x014ce0dc plus 0xe8 before it supplies control bit 24. The 7 sampled raster writes match in order: programmed RAW 4952x3288, pitch word 5120, and color 4896x3264, pitch word 4992. Both refuse START word 0x01000001, before completion or any SD write command. Stock's subscriber reads and writes back status 0xfff40084 and dispatches the copied callback. The archived linked strict-filter request's callback sends event 16 to the task waiting on mask 48.
