@@ -298,21 +298,35 @@ readBounded limit path = withBinaryFile path ReadMode $ \handle -> do
 strictFile :: Int -> FilePath -> IO Value
 strictFile limit path = readBounded limit path >>= either fail pure . decodeStrictIntegers
 
-main :: IO ()
-main = do
-  args <- getArgs >>= either fail pure . arguments
+loadProgram :: [(String,String)] -> IO (L.Source, L.Program)
+loadProgram args = do
   image5Path <- required "--image5" args
   image6Path <- required "--image6" args
   programPath <- required "--program" args
-  journalPath <- required "--journal" args
-  snapshotsPath <- required "--snapshots" args
-  callerPath <- required "--caller-code" args
   image5 <- readBounded (8*1024*1024) image5Path
   image6 <- readBounded (8*1024*1024) image6Path
   source <- either (fail . show) pure (L.deriveSource image5 image6)
   metadata <- strictFile (64*1024) programPath
   runtime <- maybe (pure B.empty) (readBounded (1024*1024)) (lookup "--runtime" args)
   program <- either (fail . show) pure (L.parseProgram source runtime metadata)
+  pure (source,program)
+
+main :: IO ()
+main = do
+  command <- getArgs
+  case command of
+    "--trace-sites":rest -> do
+      args <- either fail pure (arguments rest)
+      (source,program) <- loadProgram args
+      BL.putStrLn (J.encode (L.traceSitesValue source program))
+    _ -> either fail receiptCases (arguments command)
+
+receiptCases :: [(String,String)] -> IO ()
+receiptCases args = do
+  journalPath <- required "--journal" args
+  snapshotsPath <- required "--snapshots" args
+  callerPath <- required "--caller-code" args
+  (source,program) <- loadProgram args
   journal <- readBounded (32*1024*1024) journalPath
   let lines' = filter (not . B.null) (B.split 10 journal)
   unless (length lines' <= 16384 && all ((<=1024*1024) . B.length) lines') (fail "journal exceeds bounded line protocol")

@@ -7358,7 +7358,7 @@
     "id": "E-SAVE-LIFECYCLE-V2-CALL-RETURN-150",
     "claim": "On the opt-in v2 still route, the retained and RAM-linked Rust save facades enter direct storage for bank {{bank}} and task {{task}}. Both reach the registered completion with input {{code}}, return {{return_word}} with output status {{status}}, and reach stock release return. Each writes the same {{jpeg_bytes}}-byte DSCF3096.JPG and leaves the existing JPEG unchanged. The modeled card deltas match across all {{changed_sectors}} changed sectors.",
     "scope": "Matched emulator boots of the RC0 prefix image with one shutter sequence and one bounded post-press window. Armed-site coverage is complete in both roles. Independent FAT extraction and FFmpeg decode use each modeled card at the same instruction boundary as its terminal lifecycle snapshot. The linked facade and callback entries match the installed package.",
-    "notes": "Only the stock callback's status commit was sampled. The owned status cell already read zero at callback entry, so the later zero output cannot establish the store. The exact installed Rust bytes place the status store at 0x00a885a8, with the next instruction at 0x00a885ac and a conditional signal path that tail-branches at 0x00a885c4. These are source sites for a new observer, not observed hits. Rust callback return, scheduler delivery, callback retirement, media permission, cancellation, alternate storage and release callbacks remain unqualified. The still result is modeled, not produced by a physical sensor or card.",
+    "notes": "Only the stock callback's status commit was sampled. The owned status cell already read zero at callback entry, so the later zero output cannot establish the store. The exact installed Rust bytes place the status store at 0x00a885a8, the next instruction at 0x00a885ac and the conditional signal tail branch at 0x00a885c4. An offline control with that callback excerpt arms the latter two sites; a changed store, literal or signal veneer leaves both unarmed without suppressing callback entry. These are not observed hits. Rust callback return, scheduler delivery, callback retirement, media permission, cancellation, alternate storage and release callbacks remain unqualified. The still result is modeled, not produced by a physical sensor or card.",
     "camera_state_change": "none",
     "artifacts": [
       "private-data/scratch/main/runs/20270102T103436Z-save-lifecycle-v2-card-replay/result/inputs.sha256",
@@ -7366,7 +7366,9 @@
       "private-data/scratch/main/runs/20270102T103436Z-save-lifecycle-v2-card-replay/result/owned/terminal.json",
       "private-data/scratch/main/runs/20270102T103436Z-save-lifecycle-v2-card-replay/result/owned/program.json",
       "private-data/scratch/main/runs/20270102T103436Z-save-lifecycle-v2-card-replay/result/owned/callback-disassembly.txt",
-      "private-data/scratch/main/runs/20270102T103436Z-save-lifecycle-v2-card-replay/result/owned/decoded-frame.txt"
+      "private-data/scratch/main/runs/20270102T103436Z-save-lifecycle-v2-card-replay/result/owned/decoded-frame.txt",
+      "private-data/scratch/main/inputs/check-owned-save-observer-sites.sh",
+      "private-data/scratch/main/runs/20270102T173420Z-save-callback-sites/result/verdict.json"
     ],
     "facts": [
       {"name":"firmware_sha256","path":"private-data/scratch/main/runs/20270102T103707Z-save-lifecycle-v2-card-verdict/result/verdict.json","pointer":["firmware_sha256"]},
@@ -7379,6 +7381,7 @@
       {"name":"owned_completion_entry","path":"private-data/scratch/main/runs/20270102T103436Z-save-lifecycle-v2-card-replay/result/owned/terminal.json","pointer":["save_lifecycle","observation","events","18","address"],"expected":11044232},
       {"name":"owned_status_cell_address","path":"private-data/scratch/main/runs/20270102T103436Z-save-lifecycle-v2-card-replay/result/owned/terminal.json","pointer":["save_lifecycle","observation","events","18","globals","addresses","3"],"expected":22337904},
       {"name":"owned_status_cell_at_entry","path":"private-data/scratch/main/runs/20270102T103436Z-save-lifecycle-v2-card-replay/result/owned/terminal.json","pointer":["save_lifecycle","observation","events","18","globals","words","3"],"expected":0},
+      {"name":"owned_callback_site_control","path":"private-data/scratch/main/runs/20270102T173420Z-save-callback-sites/result/verdict.json","pointer":[],"expected":{"firmware_sha256":null,"exact_callback_excerpt":true,"owned_sites":["post_store","signal_tail"],"changed_store_literal_or_veneer_disarms":true,"retained_sites_unchanged":true,"guest_execution":false}},
       {"name":"jpeg_bytes","path":"private-data/scratch/main/runs/20270102T103707Z-save-lifecycle-v2-card-verdict/result/verdict.json","pointer":["jpeg","bytes"]},
       {"name":"changed_sectors","path":"private-data/scratch/main/runs/20270102T103707Z-save-lifecycle-v2-card-verdict/result/verdict.json","pointer":["changed_sectors"]},
       {"name":"same_jpeg","path":"private-data/scratch/main/runs/20270102T103707Z-save-lifecycle-v2-card-verdict/result/verdict.json","pointer":["same_jpeg"],"expected":true},

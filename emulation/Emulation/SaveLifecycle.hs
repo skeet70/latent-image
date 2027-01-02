@@ -7,7 +7,7 @@ module Emulation.SaveLifecycle
   , replayJournal, refusalCategory
   ) where
 
-import Control.Monad (foldM, forM, forM_, unless)
+import Control.Monad (foldM, forM, forM_, guard, unless)
 import Data.Aeson (FromJSON, Value (..), object, (.=))
 import qualified Data.Aeson as J
 import qualified Data.Aeson.Key as K
@@ -17,7 +17,7 @@ import Data.Bits (shiftL, shiftR, (.&.), (.|.))
 import qualified Data.ByteString as B
 import Data.List (nub)
 import qualified Data.Map.Strict as M
-import Data.Maybe (catMaybes)
+import Data.Maybe (catMaybes, fromMaybe)
 import qualified Data.Text as T
 import Data.Word (Word8, Word32, Word64)
 import qualified Emulation.CaptureStream as C
@@ -51,7 +51,7 @@ data Site
   | StorageDirect | StorageThree | ReleaseRegistration
   deriving (Eq, Ord, Show, Enum, Bounded)
 data Source = Source [CatalogueRow] (M.Map Site (Address, Opcode))
-data Owned = Owned Address Address Address Address Address Address B.ByteString
+data Owned = Owned Address Address Address Address Address Address [(Site,Address,Opcode)]
   deriving (Eq)
 data Program = Retained | OwnedProgram Owned deriving (Eq)
 data CallerCode = CallerCode
@@ -164,15 +164,21 @@ parseProgram (Source _ stock) runtime metadata = do
         "owned symbols must be distinct aligned runtime instructions"
       require ProgramMismatch (all (\address -> address `notElem` map fst (M.elems stock)) addresses)
         "owned symbols overlap source trace instructions"
-      forM_ addresses $ \(Address address) -> do
-        opcode <- wordAt runtime (fromIntegral (address-low))
-        require ProgramMismatch (opcode /= 0 && opcode /= 0xffffffff) "owned symbol has no runtime instruction"
       case addresses of
         [entry,completion,release,permit] -> do
           forM_ [(0xe99e8c,entry),(0xe6a754,permit),(0xe6bb90,permit)] $ \(pc,target) -> do
             _ <- branchWord (Address pc) target
             pure ()
-          pure (OwnedProgram (Owned (Address low) (Address high) entry completion release permit runtime))
+          entries <- forM [(SaveEntry,entry),(SaveCompletion,completion),(ReleaseCompletion,release),(PermitEntry,permit)] $
+            \(site,address@(Address pc)) -> do
+              opcode <- wordAt runtime (fromIntegral (pc-low))
+              require ProgramMismatch (opcode /= 0 && opcode /= 0xffffffff) "owned symbol has no runtime instruction"
+              pure (site,address,Opcode opcode)
+          let completionSites = ownedSaveCompletionSites (Address low) (Address high) completion runtime
+              reserved = addresses ++ map fst (M.elems stock)
+              distinct = all (\(_,address,_) -> address `notElem` reserved) completionSites
+              owned = entries ++ if distinct then completionSites else []
+          length owned `seq` pure (OwnedProgram (Owned (Address low) (Address high) entry completion release permit owned))
         _ -> refuse ProgramMismatch "owned symbol arity differs"
     _ -> refuse ProgramMismatch "unsupported lifecycle program kind"
 
@@ -209,6 +215,33 @@ branchWord pc@(Address address) target@(Address destination) = do
 branchOpcode :: Address -> Address -> Opcode
 branchOpcode (Address pc) (Address target) =
   Opcode (0xeb000000 .|. (fromInteger ((toInteger target-toInteger pc-8) `div` 4) .&. 0xffffff))
+
+-- The recognized save callback writes the status before testing the task slot.
+ownedSaveCompletionSites :: Address -> Address -> Address -> B.ByteString -> [(Site,Address,Opcode)]
+ownedSaveCompletionSites (Address low) (Address high) (Address completion) bytes = fromMaybe [] $ do
+  let at address = do
+        guard (address >= toInteger low && address + 4 <= toInteger high && address `mod` 4 == 0)
+        either (const Nothing) Just (wordAt bytes (fromInteger (address - toInteger low)))
+      base = toInteger completion
+      signal = base + 0x3c
+  body <- traverse at [base,base+4..signal-4]
+  guard (body ==
+    [0xe92d4800,0xe1a0b00d,0xe3a01002,0xe3700004,0x03001001,0xe3500000,0x01a01000
+    ,0xe59f001c,0xe5801000,0xe59f0018,0xe5900000,0xe3500000,0x08bd8800,0xe3a01010,0xe8bd4800])
+  statusCell <- at (base + 0x40)
+  taskCell <- at (base + 0x44)
+  guard (statusCell == 0x0154d970 && taskCell == 0x0155ccb8)
+  branch <- at signal
+  guard (branch .&. 0xff000000 == 0xea000000)
+  let imm = toInteger (branch .&. 0xffffff)
+      displacement = if imm >= 0x800000 then imm - 0x1000000 else imm
+      veneer = signal + 8 + 4 * displacement
+  target <- traverse at [veneer,veneer+4,veneer+8]
+  guard (target == [0xe304c558,0xe340c072,0xe12fff1c])
+  status <- at (base + 0x24)
+  pure [(SaveStatusCommitted, Address (completion + 0x24), Opcode status),
+        (SaveSignal, Address (completion + 0x3c), Opcode branch)]
+
 registrations :: Source -> Program -> [(Site,Address,Opcode)]
 registrations (Source _ sites) program = stock ++ owned
   where
@@ -220,11 +253,7 @@ registrations (Source _ sites) program = stock ++ owned
       _ -> opcode
     owned = case program of
       Retained -> []
-      OwnedProgram (Owned low _ entry completion release permit bytes) ->
-        [(site,address,Opcode (runtimeWord bytes (fromIntegral (addressValue address-addressValue low))))
-        | (site,address) <- [(SaveEntry,entry),(SaveCompletion,completion),(ReleaseCompletion,release),(PermitEntry,permit)]]
-    runtimeWord bytes offset =
-      foldr (\index value -> (value `shiftL` 8) .|. fromIntegral (B.index bytes (offset+index))) 0 [0..3]
+      OwnedProgram (Owned _ _ _ _ _ _ entries) -> entries
 data Registration = Registration Address T.Text
 
 traceRegistrations :: Source -> Program -> [Registration]
