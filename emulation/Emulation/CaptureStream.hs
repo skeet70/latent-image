@@ -14,7 +14,7 @@ module Emulation.CaptureStream
   , Event, eventLabel, eventRegisters, eventInstructions, eventValue
   , Coverage, startCoverage, openInterval, validateAdvance, collectBoundary, coverageObserved, coverageValue, coverageIncomplete
   , BoundedReader, newBoundedReader, readBoundedLine
-  , Journal, openJournal, note, journalPage, synchronizeJournal, closeJournal
+  , Journal, openJournal, note, journalPage, journalRawPage, synchronizeJournal, closeJournal
   ) where
 
 import Control.DeepSeq (NFData, force)
@@ -450,10 +450,12 @@ note (Journal handle _) label value = do
   hFlush handle
 journalPage :: Journal -> Cursor -> Value -> IO Page
 journalPage journal from value = do
-  page <- either (ioError . userError) pure (parsePage from value)
+  journalRawPage journal value
+  either (ioError . userError) pure (parsePage from value)
+journalRawPage :: Journal -> Value -> IO ()
+journalRawPage journal value = do
   note journal "capture-observation-page" value
   synchronizeJournal journal
-  pure page
 synchronizeJournal :: Journal -> IO ()
 synchronizeJournal (Journal handle fd) = hFlush handle >> fileSynchronise fd
 closeJournal :: Journal -> IO ()

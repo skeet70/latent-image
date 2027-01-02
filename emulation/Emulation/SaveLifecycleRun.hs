@@ -104,9 +104,8 @@ runSaveLifecycle emulator output source program = do
       pure progress {observer=next,snapshots=raw:snapshots progress}
     drain journal progress = do
       raw <- emulatorCaptureCommand emulator (CapturePage (cursor progress))
+      C.journalRawPage journal raw
       (next,page) <- lifecycleIO (L.consumePageWithMetadata source program (observer progress) raw)
-      C.note journal "capture-observation-page" raw
-      C.synchronizeJournal journal
       collected <- eitherIO (C.collectBoundary page (coverage progress))
       let pending = C.pagePending page - fromIntegral (length (C.pageHits page))
           complete = null (C.pageHits page) && pending == 0 && C.pageBoundaryComplete page

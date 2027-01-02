@@ -264,6 +264,13 @@ ioTests = do
     closeJournal journal
     failed <- try (journalPage journal initialCursor fixture) :: IO (Either IOException Page)
     check "journal failure cannot yield an acknowledgeable page" (isLeft failed)
+  withTemp $ \path -> bracket (openJournal path) closeJournal $ \journal -> do
+    let badPage = page 1 1 1 100 True [event 1 100 0]
+    rejected <- try (journalPage journal initialCursor badPage) :: IO (Either IOException Page)
+    check "wrong-cursor page yields no acknowledgeable result" (isLeft rejected)
+    persisted <- readOpenJournal path >>= right . eitherDecodeStrict'
+    check "wrong-cursor page remains available for offline diagnosis"
+      (persisted == object ["label" .= ("capture-observation-page" :: T.Text), "value" .= badPage])
   withTemp $ \base -> do
     let parent = base ++ ".directory"
         output = parent </> "fresh-output"
