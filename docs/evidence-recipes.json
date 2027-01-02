@@ -16139,6 +16139,25 @@
     ]
   },
   {
+    "id": "E-UI1-CARD-SETTINGS-FORMAT-RESTART-150",
+    "claim": "On joined UI1 FFBOOT {{ffboot}}, a format preserves the card's settings after white balance changes from {{prior_white_balance}} to {{retained_white_balance}}. Restoring only FFSYS and FFBOOT leaves the settings area byte-identical. On the retained-card boot, white balance {{retained_white_balance}}, default bank {{bank_default}} and filled bits {{filled_bank_bits}} are live before the first accepted half press at tick {{first_accepted_half_tick}}.",
+    "scope": "Offline adjudication of one exact archived format, one restart to modeled supply-off and one separate accepted-key restart with the same input card digest. The two supply-off routes reach matching native and NAND-trace terminal spans, with {{nand_format}} and {{nand_restart}} covered command-register stores respectively and no program or erase command observed.",
+    "notes": "This is a file-backed card and exact topic image, not a source merge, camera release, or authorization to format a physical boot card. It does not qualify UI1's full shooting or C-mode editing route.",
+    "camera_state_change": "none",
+    "artifacts": ["private-data/scratch/main/inputs/ui1-on-card-settings-archive.sh"],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/main/runs/20270102T125914Z-ui1-on-card-settings-archive/result/verdict.json","pointer":["firmware_sha256"]},
+      {"name":"ffboot","path":"private-data/scratch/main/runs/20270102T125914Z-ui1-on-card-settings-archive/result/verdict.json","pointer":["ffboot"]},
+      {"name":"prior_white_balance","path":"private-data/scratch/main/runs/20270102T125914Z-ui1-on-card-settings-archive/result/verdict.json","pointer":["prior_white_balance"]},
+      {"name":"retained_white_balance","path":"private-data/scratch/main/runs/20270102T125914Z-ui1-on-card-settings-archive/result/verdict.json","pointer":["retained_white_balance"]},
+      {"name":"bank_default","path":"private-data/scratch/main/runs/20270102T125914Z-ui1-on-card-settings-archive/result/verdict.json","pointer":["bank_default"]},
+      {"name":"filled_bank_bits","path":"private-data/scratch/main/runs/20270102T125914Z-ui1-on-card-settings-archive/result/verdict.json","pointer":["filled_bank_bits"]},
+      {"name":"first_accepted_half_tick","path":"private-data/scratch/main/runs/20270102T125914Z-ui1-on-card-settings-archive/result/verdict.json","pointer":["first_accepted_half_tick"]},
+      {"name":"nand_format","path":"private-data/scratch/main/runs/20270102T125914Z-ui1-on-card-settings-archive/result/verdict.json","pointer":["nand_format"]},
+      {"name":"nand_restart","path":"private-data/scratch/main/runs/20270102T125914Z-ui1-on-card-settings-archive/result/verdict.json","pointer":["nand_restart"]}
+    ]
+  },
+  {
     "id": "E-RTB4-GUARDED-TASK28-FRESH-ORDER-150",
     "claim": "In the guarded RTB4 boot, Root's cleanup intent precedes the stock cleanup call and Task28's first volume-attach dispatch. The reached initializer changes the device-0 descriptor at {{volume_address}} from 0 to 1 at board tick {{mount_tick}} and returns {{mount_result}} to the fresh-attach worker. Task28 returns from the full handler to its dispatch loop at tick {{dispatch_return}}. A different request completes before the second attach. The mounting run accepted {{sd_writes}} SD writes.",
     "scope": "Two cold FujiMod observations of exact FFBOOT {{boot}}, with matched Task28 call/return context on core 0 and the handler-specific return at 0x71ff08. The earlier readback identifies Root's intent-only cleanup row. The later trace shows the initializer's state publication and matched return, not just the outer worker's unconditional zero.",

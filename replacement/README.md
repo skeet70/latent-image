@@ -1561,6 +1561,16 @@ Scope: Current-image transition ownership, linked dispatcher/probe targets and e
 
 The current stage's family placement, natural boot pair and S3b are E-RTOS-KERNEL-POOLED-PLACEMENT-150 and E-RTOS-KERNEL-POOLED-S3B-150.
 
+## UI1 card settings after format
+
+<!-- evidence-record E-UI1-CARD-SETTINGS-FORMAT-RESTART-150 -->
+
+E-UI1-CARD-SETTINGS-FORMAT-RESTART-150: On joined UI1 FFBOOT 3b3733b06bef2daaec7f758d6bd1345135e0cebf94caffa759fb6be3d27cda57, a format preserves the card's settings after white balance changes from 2 to 3. Restoring only FFSYS and FFBOOT leaves the settings area byte-identical. On the retained-card boot, white balance 3, default bank 1 and filled bits 3 are live before the first accepted half press at tick 42421922.
+
+Scope: Offline adjudication of one exact archived format, one restart to modeled supply-off and one separate accepted-key restart with the same input card digest. The two supply-off routes reach matching native and NAND-trace terminal spans, with 589 and 589 covered command-register stores respectively and no program or erase command observed.
+
+<!-- /evidence-record E-UI1-CARD-SETTINGS-FORMAT-RESTART-150 -->
+
 ## Settings-storage lifecycle matrix
 
 [Cell table and open refusal](../emulation/settings-lifecycle-matrix.md); `property-pair-check` qualifies the composed settings/record-store/property image only when all eight storage criteria hold.
