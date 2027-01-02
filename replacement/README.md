@@ -590,9 +590,9 @@ Scope: One emulated shot per role with long-exposure NR off and the same 25 ms s
 
 <!-- evidence-record E-DEV1-SHOT0-PLACEMENT-150 -->
 
-E-DEV1-SHOT0-PLACEMENT-150: The archived photo save, development driver and development links stage on the original SHOT0 FFBOOT 10eef7bb7905a0597a917c01535d3d8abe251f3fc32f1962bcc70c9cc65272e2. The save and development changes outside the header match the archived stage preimages and patches. With 796 development entries, the child FFBOOT 626c1c5138f86e1cd073bf3233eeff251564956a96e207ed8ae21a2c1177fdd4 transfers all 24231488 bytes through the emulated ROM SD path to the vector.
+E-DEV1-SHOT0-PLACEMENT-150: The archived photo save, development driver and development links stage on the original SHOT0 FFBOOT 10eef7bb7905a0597a917c01535d3d8abe251f3fc32f1962bcc70c9cc65272e2. The save and development changes outside the header match the archived stage preimages and patches. With 796 development entries, child FFBOOT 626c1c5138f86e1cd073bf3233eeff251564956a96e207ed8ae21a2c1177fdd4 transfers all 24231488 bytes through emulated ROM SD. Both images enter the two loaders and Task28's first media dispatch at matching ticks; that dispatch is 314602 ticks after the vector.
 
-Scope: Emulator-only stage on the original SHOT0 parent as comparison image, with unchanged FFSYS. The placement check uses the exact deployed Root link and three additional parent links identified by this image's lineage. The subsequent cold run reached the vector, but its host deadline expired without an application result.
+Scope: Emulator-only stage with unchanged FFSYS, using the exact deployed Root link and three additional links named by the parent lineage. A detached, no-input comparison ends 2500000 ticks after the vector with matching sampled Root words and no frame in either image.
 
 <!-- /evidence-record E-DEV1-SHOT0-PLACEMENT-150 -->
 

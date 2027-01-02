@@ -7411,14 +7411,16 @@
   },
   {
     "id": "E-DEV1-SHOT0-PLACEMENT-150",
-    "claim": "The archived photo save, development driver and development links stage on the original SHOT0 FFBOOT {{parent}}. The save and development changes outside the header match the archived stage preimages and patches. With {{entries}} development entries, the child FFBOOT {{development}} transfers all {{boot_bytes}} bytes through the emulated ROM SD path to the vector.",
-    "scope": "Emulator-only stage on the original SHOT0 parent as comparison image, with unchanged FFSYS. The placement check uses the exact deployed Root link and three additional parent links identified by this image's lineage. The subsequent cold run reached the vector, but its host deadline expired without an application result.",
-    "notes": "The late SHOT0 EXIF/save-overlay child is not the parent of this stage. This does not establish a DEV1 shot, ShotSequence integration, the full photo chain, or physical release.",
+    "claim": "The archived photo save, development driver and development links stage on the original SHOT0 FFBOOT {{parent}}. The save and development changes outside the header match the archived stage preimages and patches. With {{entries}} development entries, child FFBOOT {{development}} transfers all {{boot_bytes}} bytes through emulated ROM SD. Both images enter the two loaders and Task28's first media dispatch at matching ticks; that dispatch is {{dispatch_tick}} ticks after the vector.",
+    "scope": "Emulator-only stage with unchanged FFSYS, using the exact deployed Root link and three additional links named by the parent lineage. A detached, no-input comparison ends {{stop_tick}} ticks after the vector with matching sampled Root words and no frame in either image.",
+    "notes": "The longer child capture attempt exceeded its host deadline. The matched early window does not show Root dispatch, a DEV1 shot, ShotSequence integration, or physical release. The late SHOT0 EXIF/save overlay child is a separate image.",
     "camera_state_change": "none",
     "artifacts": [
       "private-data/scratch/main/runs/20270102T113528Z-dev1-drivers-on-admitted-shot0/result/verdict.json",
       "private-data/scratch/main/runs/20270102T113528Z-dev1-drivers-on-admitted-shot0/result/development-verdict.json",
-      "private-data/scratch/main/runs/20270102T113528Z-dev1-drivers-on-admitted-shot0/result/pins.txt"
+      "private-data/scratch/main/runs/20270102T113528Z-dev1-drivers-on-admitted-shot0/result/pins.txt",
+      "private-data/scratch/main/runs/20270102T114626Z-dev1-shot0-post-vector/result/application.json",
+      "private-data/scratch/main/runs/20270102T114817Z-shot0-parent-post-vector/result/application.json"
     ],
     "facts": [
       {"name":"firmware_sha256","path":"private-data/scratch/main/runs/20270102T114240Z-dev1-shot0-placement-verdict/result/verdict.json","pointer":["firmware_sha256"]},
@@ -7428,7 +7430,12 @@
       {"name":"boot_bytes","path":"private-data/scratch/main/runs/20270102T114240Z-dev1-shot0-placement-verdict/result/verdict.json","pointer":["boot_bytes"]},
       {"name":"same_patches","path":"private-data/scratch/main/runs/20270102T114240Z-dev1-shot0-placement-verdict/result/verdict.json","pointer":["archived_non_header_patches_equal"],"expected":true},
       {"name":"vector","path":"private-data/scratch/main/runs/20270102T114240Z-dev1-shot0-placement-verdict/result/verdict.json","pointer":["rom_vector"],"expected":true},
-      {"name":"application_verdict","path":"private-data/scratch/main/runs/20270102T114240Z-dev1-shot0-placement-verdict/result/verdict.json","pointer":["application_verdict_present"],"expected":false}
+      {"name":"application_verdict","path":"private-data/scratch/main/runs/20270102T114240Z-dev1-shot0-placement-verdict/result/verdict.json","pointer":["application_verdict_present"],"expected":false},
+      {"name":"dispatch_tick","path":"private-data/scratch/main/runs/20270102T114946Z-dev1-shot0-post-vector-verdict/result/verdict.json","pointer":["first_dispatch_after_vector_ticks"],"expected":314602},
+      {"name":"stop_tick","path":"private-data/scratch/main/runs/20270102T114946Z-dev1-shot0-post-vector-verdict/result/verdict.json","pointer":["stop_after_vector_ticks"],"expected":2500000},
+      {"name":"same_sites","path":"private-data/scratch/main/runs/20270102T114946Z-dev1-shot0-post-vector-verdict/result/verdict.json","pointer":["same_sites"],"expected":true},
+      {"name":"same_root_record","path":"private-data/scratch/main/runs/20270102T114946Z-dev1-shot0-post-vector-verdict/result/verdict.json","pointer":["same_root_record"],"expected":true},
+      {"name":"frame_seen","path":"private-data/scratch/main/runs/20270102T114946Z-dev1-shot0-post-vector-verdict/result/verdict.json","pointer":["frame_seen"],"expected":false}
     ]
   },
   {
