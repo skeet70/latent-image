@@ -150,6 +150,24 @@ fn the_peer_announces_arrival_but_waits_for_the_primary_release_key() {
 }
 
 #[test]
+fn peer_at_the_deadline_is_released_but_a_later_peer_is_not() {
+    let mut board = Board::new(None);
+    let deadline = board.pace + 10 * SECOND;
+    board.arrives = Some(deadline);
+    open(&board);
+    assert_eq!(meet(&board), Ok(()));
+    assert_eq!(board.word(RELEASED), KEY);
+
+    let mut board = Board::new(None);
+    board.arrives = Some(deadline + 1);
+    open(&board);
+    assert_eq!(meet(&board), Err(PeerMissing));
+    board.load(shared::TIMER_COUNT);
+    assert_eq!(board.load(PEER_HERE), 1);
+    assert_eq!(board.word(RELEASED), 0);
+}
+
+#[test]
 fn a_missing_core_1_ends_the_wait_at_ten_seconds_and_is_never_let_go() {
     let board = Board::new(None);
     open(&board);
