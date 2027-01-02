@@ -1,6 +1,7 @@
 {-# LANGUAGE LambdaCase #-}
 module FujiAF.Rtb4CutGuard
   ( BootTime(..), hostBootTime, CutWindow, cutWindow, beforeHardCut
+  , DeliveredCutNotice, deliverCutNotice, cutFollowsNotice
   , ReadPhase(..), ControllerRead(..), CutOwner(..), CutCause(..), FirstRequest(..)
   , CutGuard, withCutGuard, awaitFirstRequest, awaitCut, abortCut, awaitRevocation, cutPending
   ) where
@@ -27,6 +28,17 @@ cutWindow first hard
 
 beforeHardCut :: CutWindow -> BootTime -> Bool
 beforeHardCut (CutWindow _ hard) time = time < hard
+
+newtype DeliveredCutNotice = DeliveredCutNotice BootTime
+
+-- The publisher must return only after the notice is available to the operator.
+deliverCutNotice :: IO BootTime -> IO () -> IO (Maybe DeliveredCutNotice)
+deliverCutNotice clock publish = do
+  publish
+  (Just . DeliveredCutNotice <$> clock) `catch` \(_ :: IOException) -> pure Nothing
+
+cutFollowsNotice :: DeliveredCutNotice -> BootTime -> Bool
+cutFollowsNotice (DeliveredCutNotice delivered) cut = delivered < cut
 
 data ReadPhase = AwaitingRead | Submitted | Sealed | Faulted deriving (Eq, Show)
 data ControllerRead = ControllerRead !AttachmentEpoch !ReadPhase deriving (Eq, Show)

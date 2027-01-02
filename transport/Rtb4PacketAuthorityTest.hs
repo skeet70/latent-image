@@ -596,6 +596,18 @@ cutControls root = do
         grant <- A.claimNextStage authority >>= right
         action clock authority grant (A.AttachmentEpoch epoch) window
 
+cutNoticeControls :: IO ()
+cutNoticeControls = do
+  clock <- newIORef (Cut.BootTime 10)
+  let deliveryCompleted = Cut.BootTime 14
+  delivery <- Cut.deliverCutNotice (readIORef clock) (writeIORef clock deliveryCompleted)
+    >>= maybe (fail "successful cut notice has no timestamp") pure
+  check "a cut during delayed delivery cannot advance" (not (Cut.cutFollowsNotice delivery (Cut.BootTime 11)))
+  check "coincident notice and cut times cannot establish order" (not (Cut.cutFollowsNotice delivery deliveryCompleted))
+  check "a cut after confirmed delivery is eligible" (Cut.cutFollowsNotice delivery (Cut.BootTime 15))
+  clockLost <- Cut.deliverCutNotice (ioError (userError "notice clock unavailable")) (pure ())
+  check "a notice without a clock cannot qualify closure" (maybe True (const False) clockLost)
+
 preflightControls :: FilePath -> FilePath -> FilePath -> S.GuardedFiles -> IO ()
 preflightControls root plan manifest guarded = do
   let stock = S.StockFiles plan manifest
@@ -615,6 +627,7 @@ main = do
   bracket (mkdtemp (tmp </> "rtb4-packet-authority-")) removeDirectoryRecursive $ \root -> do
     spendControls root
     cutControls root
+    cutNoticeControls
     getArgs >>= \case
       [] -> pure ()
       ["--stock-precheck", plan, manifest, receipt, digest, path, guardPlan, staged, boot, sys, ram, post] ->
