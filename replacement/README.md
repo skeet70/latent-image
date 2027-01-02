@@ -2058,9 +2058,9 @@ Scope: QEMU 11.1.0 virtual xHCI, packaged OGC kernel 7.3.9-ogc1.1.fc45.x86_64 an
 
 <!-- evidence-record E-BIG45-XHCI-CLOSED-INGRESS-GUEST -->
 
-E-BIG45-XHCI-CLOSED-INGRESS-GUEST: The boot-closed development patch refused a virtual USB2 mouse after the selected xHCI controller registered. QEMU recorded attachment but no port reset, Enable Slot or Address Device, and the guest saw no child. Without the reservation, the same kernel enumerated the mouse. On detach QEMU reported a successful Disable Slot completion matched to the original slot and command TRB, and Linux removed the child.
+E-BIG45-XHCI-CLOSED-INGRESS-GUEST: The reserved controller recorded a virtual USB2 mouse arriving with no reset, Enable Slot, Address Device or Linux child. One explicit arm admitted the child at 480 Mb/s, with one Enable Slot and 2 initialization resets. All 9 control data TRBs pointed at the same nonzero DMA address. A second arm failed both during attachment and after detach. QEMU recorded a replacement arriving without reset, Enable Slot or Address Device. On the unreserved control path, successful Disable Slot matched the original slot and command TRB, and Linux removed the child.
 
-Scope: OGC Linux 9a22016bbd6a94abde3a533427b51b1c18833ebb with the closed reservation and checked slot command changes. QEMU 11.1.2 with KVM, one virtual PCI xHCI controller and USB2 root port. QMP presented the mouse after guest readiness and removed it after the guest sampled for a child.
+Scope: OGC Linux 9a22016bbd6a94abde3a533427b51b1c18833ebb with the selected-controller one-use initialization and coherent transfer arena patch. QEMU 11.1.2 with KVM, one virtual PCI xHCI controller and USB2 root port. QMP presented both synthetic devices after guest readiness. No host USB passthrough.
 
 <!-- /evidence-record E-BIG45-XHCI-CLOSED-INGRESS-GUEST -->
 

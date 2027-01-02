@@ -16051,20 +16051,25 @@
   },
   {
     "id": "E-BIG45-XHCI-CLOSED-INGRESS-GUEST",
-    "claim": "The boot-closed development patch refused a virtual USB2 mouse after the selected xHCI controller registered. QEMU recorded attachment but no port reset, Enable Slot or Address Device, and the guest saw no child. Without the reservation, the same kernel enumerated the mouse. On detach QEMU reported a successful Disable Slot completion matched to the original slot and command TRB, and Linux removed the child.",
-    "scope": "OGC Linux 9a22016bbd6a94abde3a533427b51b1c18833ebb with the closed reservation and checked slot command changes. QEMU 11.1.2 with KVM, one virtual PCI xHCI controller and USB2 root port. QMP presented the mouse after guest readiness and removed it after the guest sampled for a child.",
-    "notes": "The healthy detach uses the unreserved route. No reserved epoch was admitted or retired. The run does not qualify uncertain command outcomes, retained DMA, pre-kernel USB activity, or physical ingress and retirement. No kernel installation or camera operation.",
+    "claim": "The reserved controller recorded a virtual USB2 mouse arriving with no reset, Enable Slot, Address Device or Linux child. One explicit arm admitted the child at {{speed}} Mb/s, with one Enable Slot and {{resets}} initialization resets. All {{control_data_stages}} control data TRBs pointed at the same nonzero DMA address. A second arm failed both during attachment and after detach. QEMU recorded a replacement arriving without reset, Enable Slot or Address Device. On the unreserved control path, successful Disable Slot matched the original slot and command TRB, and Linux removed the child.",
+    "scope": "OGC Linux 9a22016bbd6a94abde3a533427b51b1c18833ebb with the selected-controller one-use initialization and coherent transfer arena patch. QEMU 11.1.2 with KVM, one virtual PCI xHCI controller and USB2 root port. QMP presented both synthetic devices after guest readiness. No host USB passthrough.",
+    "notes": "Matched detach is established only on the unreserved control. The admitted route deliberately cannot rearm; the run does not qualify protected normal retirement, pending or uncertain DMA, a bulk reader binding, pre-kernel activity, or physical ingress.",
     "camera_state_change": "none",
     "artifacts": [
-      "private-data/scratch/main/inputs/rtb4-ogc-controller-owner.patch",
-      "private-data/scratch/main/inputs/rtb4-ogc-matched-slot-smoke.sh",
-      "private-data/scratch/main/runs/20270102T144242Z-rtb4-ogc-matched-slot-smoke/result/baseline.xhci",
-      "private-data/scratch/main/runs/20270102T144242Z-rtb4-ogc-matched-slot-smoke/result/reserved.xhci"
+      "private-data/scratch/main/inputs/rtb4-ogc-one-use-owner.patch",
+      "private-data/scratch/main/inputs/rtb4-ogc-one-use.config",
+      "private-data/scratch/main/inputs/rtb4-ogc-one-use-smoke.sh",
+      "private-data/scratch/main/runs/20270102T150900Z-rtb4-ogc-one-use-smoke/result/baseline.xhci",
+      "private-data/scratch/main/runs/20270102T150900Z-rtb4-ogc-one-use-smoke/result/reserved.xhci",
+      "private-data/scratch/main/runs/20270102T150900Z-rtb4-ogc-one-use-smoke/result/reserved.serial"
     ],
     "facts": [
-      {"name":"firmware_sha256","path":"private-data/scratch/main/runs/20270102T144242Z-rtb4-ogc-matched-slot-smoke/result/verdict.json","pointer":["firmware_sha256"],"expected":null},
-      {"name":"baseline","path":"private-data/scratch/main/runs/20270102T144242Z-rtb4-ogc-matched-slot-smoke/result/verdict.json","pointer":["baseline"],"expected":{"attached":true,"child":true,"detached":true,"original_slot":1,"matched_disable_slot":true}},
-      {"name":"reserved","path":"private-data/scratch/main/runs/20270102T144242Z-rtb4-ogc-matched-slot-smoke/result/verdict.json","pointer":["reserved"],"expected":{"attached":true,"reset":false,"enable_slot":false,"address_device":false,"child":false}}
+      {"name":"firmware_sha256","path":"private-data/scratch/main/runs/20270102T150900Z-rtb4-ogc-one-use-smoke/result/verdict.json","pointer":["firmware_sha256"],"expected":null},
+      {"name":"baseline","path":"private-data/scratch/main/runs/20270102T150900Z-rtb4-ogc-one-use-smoke/result/verdict.json","pointer":["baseline"],"expected":{"attached":true,"child":true,"detached":true,"original_slot":1,"matched_disable_slot":true}},
+      {"name":"reserved","path":"private-data/scratch/main/runs/20270102T150900Z-rtb4-ogc-one-use-smoke/result/verdict.json","pointer":["reserved"],"expected":{"present_before_arm":true,"reset_before_arm":false,"enable_slots":1,"resets":2,"enumerated_at_mbps":480,"coherent_data_stage_count":9,"active_rearm_refused":true,"replacement_present":true,"replacement_enumeration":false}},
+      {"name":"speed","path":"private-data/scratch/main/runs/20270102T150900Z-rtb4-ogc-one-use-smoke/result/verdict.json","pointer":["reserved","enumerated_at_mbps"]},
+      {"name":"resets","path":"private-data/scratch/main/runs/20270102T150900Z-rtb4-ogc-one-use-smoke/result/verdict.json","pointer":["reserved","resets"]},
+      {"name":"control_data_stages","path":"private-data/scratch/main/runs/20270102T150900Z-rtb4-ogc-one-use-smoke/result/verdict.json","pointer":["reserved","coherent_data_stage_count"]}
     ]
   },
   {
