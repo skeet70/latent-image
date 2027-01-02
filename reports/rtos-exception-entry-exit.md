@@ -64,6 +64,26 @@ The same observer and fixture refuse the pre-repair stage2 candidate at `nested 
 This proves a controlled nested path in each core of the pinned emulator, not natural higher-priority delivery, physical interrupt arbitration, arbitrary nested depth, cross-core exclusive-monitor behavior, full-native qualification or the final composed subsystem comparison. The observer's built runtime is `/nix/store/d6jchrjzkffjy15hb9y4isp5kzrj1h7j-fujimod-xm1-0.1.0`; the SDK test target passes separately.
 
 
+### 5.2 KD5B IRQ handoff and final exception routes
+
+`E-KD5B-IRQ-HANDOFF-ENTRY-BYTES` binds the two routes to the emitted KD5B cold-menu FFBOOT (`8a6686f5…`). These are inspected instructions and table words. The earlier cold-menu run did not sample these vector slots or force an exception during a handoff.
+
+| Boundary | Primary | Peer |
+|---|---|---|
+| Owned vector IRQ entry | `0x45830` | `0xd57f0` |
+| Outgoing saved SP, resume PC stores | `0x43794`, `0x4379c` | `0xd3794`, `0xd379c` |
+| Switch stub, then select | `0xb27040` → `0x436a4` | `0xb35680` → `0xd36a4` |
+| Publish running, load incoming SP, load continuation | `0x436ac`, `0x436d8`, `0x436dc` | `0xd36ac`, `0xd36d8`, `0xd36dc` |
+| Incoming `r4-r11` restore | `0x437a4` → `0xb41988`, then `0x437a8` | `0xd37a4` |
+| Conditional task exception, exception return | `0x437bc`, `0x437d8` | `0xd37bc`, `0xd37d8` |
+| Owned UND entry and call into the retained VFP owner | `0x45904`, `0x45930` → `0x42420` | `0xd58ac`, `0xd58d8` → `0xd2420` |
+
+The running node changes before the memory load into `SP_svc`. The primary resume detour pops the saved registers before checking the interrupted IT state. Both tails can call a task-exception handler before the final return. A test that enters directly at the tail or holds the task-exception bit clear does not cover the production handoff.
+
+Loader startup writes prefetch/data targets `0x40128`/`0x40144` and `0xd0128`/`0xd0144` to the respective vector tables. Image 4 retains the later publisher at `0x73bc54` and the helper at `0x73ba18`. They publish the stock `0x61c73c`/`0x61c7f0` targets through a local store and a submitted core-1 callback. The ABT entries and both UND VFP owners match stock bytes. The publisher and ABT correction are also source-inspected in [x70view at `55436fc85c`](xm1-decomp.md).
+
+Qualification needs a real IRQ switch with installed targets read back in both architectural views after publication. During the handoff, ABT must classify the live allocation before the retained detector; UND must classify it before the VFP-owner call. Keep ordinary overlay handling outside the handoff. Neither installing owned loader vectors nor passing a menu smoke proves this containment or permits reclaiming either stack.
+
 ## 6. Limits
 
 Physical arbitration, priority, active-bitmap and nesting semantics, the `+0x200` read/EOI relatch, WFI with I set, the exclusive monitor across cores, the vector-base alias and the counter-equals-one startup window remain unqualified. The native-case runner refuses SPSR, banked and mode-changing MSR forms, so it cannot qualify the carrier. FIQ and the abort stacks are uninitialized by the loaders. The owned decisions call the retained helpers at their stock addresses; aggregate composition may replace those bytes with the owned global-lock helpers under the unchanged ABI.
