@@ -590,9 +590,9 @@ Scope: One emulated shot per role with long-exposure NR off and the same 25 ms s
 
 <!-- evidence-record E-DEV1-SHOT0-PLACEMENT-150 -->
 
-E-DEV1-SHOT0-PLACEMENT-150: The archived photo save, development driver and development links stage on the original SHOT0 FFBOOT 10eef7bb7905a0597a917c01535d3d8abe251f3fc32f1962bcc70c9cc65272e2. The save and development changes outside the header match the archived stage preimages and patches. With 796 development entries, child FFBOOT 626c1c5138f86e1cd073bf3233eeff251564956a96e207ed8ae21a2c1177fdd4 transfers all 24231488 bytes through emulated ROM SD. Both images enter the two loaders and Task28's first media dispatch at matching ticks; that dispatch is 314602 ticks after the vector.
+E-DEV1-SHOT0-PLACEMENT-150: Staging broad SAVE1 directly on SHOT0 produces 3b002d44ffdce9bb1b5e13fea8a9abf8d46d11f28a857500cce1cf70852631ef, where Task28's next-name routine calls an undefined instruction at 0x00f07de8 and the guest enters its fault witness before Root starts. That address is the CARD_PICTURES free-name entry. The incomplete DEV1 child 626c1c5138f86e1cd073bf3233eeff251564956a96e207ed8ae21a2c1177fdd4 reaches the loaders and first media dispatch, but produces no frame in the first 18 million ticks after the vector. The archived complete DEV1 image 5b0ee50f132d9efa1117925975ca49d20d0a914e79fbed6b6519f58b8b505e19 calls the card helper and matches SHOT0's first sampled frames. Both reach the watched Root operation at tick 29096739.
 
-Scope: Emulator-only stage with unchanged FFSYS, using the exact deployed Root link and three additional links named by the parent lineage. A detached, no-input comparison ends 2500000 ticks after the vector with matching sampled Root words and no frame in either image.
+Scope: Matched detached FujiMod ROM SD boots with no keys, the same input profile and card contents apart from FFBOOT. The complete lineage includes CARD_PICTURES and the file-service update before SAVE1 and development. Its first Root creation is at tick 23090831, versus 23090827 on SHOT0 10eef7bb7905a0597a917c01535d3d8abe251f3fc32f1962bcc70c9cc65272e2. The observed undefined-instruction return link is 0x00f08cc4.
 
 <!-- /evidence-record E-DEV1-SHOT0-PLACEMENT-150 -->
 
