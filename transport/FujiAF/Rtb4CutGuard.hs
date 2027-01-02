@@ -1,13 +1,13 @@
 {-# LANGUAGE LambdaCase #-}
 module FujiAF.Rtb4CutGuard
-  ( BootTime(..), hostBootTime, CutWindow, cutWindow
+  ( BootTime(..), hostBootTime, CutWindow, cutWindow, beforeHardCut
   , ReadPhase(..), ControllerRead(..), CutOwner(..), CutCause(..), FirstRequest(..)
-  , CutGuard, withCutGuard, awaitFirstRequest, awaitCut, abortCut, cutPending
+  , CutGuard, withCutGuard, awaitFirstRequest, awaitCut, abortCut, awaitRevocation, cutPending
   ) where
 
-import Control.Concurrent (MVar, forkIO, forkIOWithUnmask, killThread, modifyMVarMasked_, newEmptyMVar, newMVar, readMVar,
-  threadDelay, tryPutMVar, withMVar)
-import Control.Exception (IOException, bracket, bracket_, catch, mask)
+import Control.Concurrent (MVar, forkIO, forkIOWithUnmask, killThread, modifyMVarMasked_, newEmptyMVar, newMVar, putMVar,
+  readMVar, threadDelay, tryPutMVar, withMVar)
+import Control.Exception (IOException, bracket, bracket_, catch, mask, try)
 import Control.Monad (unless, void, when)
 import Data.Word (Word64)
 import FujiAF.Big45Usb (bootNanoseconds)
@@ -24,6 +24,9 @@ cutWindow :: BootTime -> BootTime -> Maybe CutWindow
 cutWindow first hard
   | first < hard = Just (CutWindow first hard)
   | otherwise = Nothing
+
+beforeHardCut :: CutWindow -> BootTime -> Bool
+beforeHardCut (CutWindow _ hard) time = time < hard
 
 data ReadPhase = AwaitingRead | Submitted | Sealed | Faulted deriving (Eq, Show)
 data ControllerRead = ControllerRead !AttachmentEpoch !ReadPhase deriving (Eq, Show)
@@ -44,16 +47,19 @@ data Status = Live !Flight | Cutting
 data FirstRequest = ReadSubmitted | CutBeforeSubmission deriving (Eq, Show)
 data Revocation = KeepSealed | Revoke
 
-data CutGuard = CutGuard !(MVar Status) !(MVar FirstRequest) !(MVar CutCause) !(MVar Revocation)
+data CutGuard = CutGuard !(MVar Status) !(MVar FirstRequest) !(MVar CutCause) !(MVar Revocation) !(MVar (Either IOException ()))
 
 awaitFirstRequest :: CutGuard -> IO FirstRequest
-awaitFirstRequest (CutGuard _ first _ _) = readMVar first
+awaitFirstRequest (CutGuard _ first _ _ _) = readMVar first
 
 awaitCut :: CutGuard -> IO CutCause
-awaitCut (CutGuard _ _ reason _) = readMVar reason
+awaitCut (CutGuard _ _ reason _ _) = readMVar reason
+
+awaitRevocation :: CutGuard -> IO (Either IOException ())
+awaitRevocation (CutGuard _ _ _ _ result) = readMVar result
 
 cutPending :: CutGuard -> IO Bool
-cutPending (CutGuard status _ _ _) = withMVar status $ \case
+cutPending (CutGuard status _ _ _ _) = withMVar status $ \case
   Live _ -> pure False
   Cutting -> pure True
 
@@ -61,19 +67,19 @@ abortCut :: CutGuard -> IO ()
 abortCut guard = trigger guard OperatorAborted
 
 publishCut :: CutGuard -> CutCause -> IO Status
-publishCut (CutGuard _ first reason revoke) cause = do
+publishCut (CutGuard _ first reason revoke _) cause = do
   _ <- tryPutMVar first (if cause == ExchangeSealed then ReadSubmitted else CutBeforeSubmission)
   _ <- tryPutMVar reason cause
   when (cause /= ExchangeSealed) (void (tryPutMVar revoke Revoke))
   pure Cutting
 
 trigger :: CutGuard -> CutCause -> IO ()
-trigger guard@(CutGuard status _ _ revoke) cause = modifyMVarMasked_ status $ \state -> case state of
+trigger guard@(CutGuard status _ _ revoke _) cause = modifyMVarMasked_ status $ \state -> case state of
   Cutting | cause == SupervisorEnded -> void (tryPutMVar revoke KeepSealed) >> pure Cutting
   _ -> publishCut guard cause
 
 observe :: CutGuard -> CutWindow -> AttachmentEpoch -> BootTime -> Maybe ControllerRead -> IO ()
-observe guard@(CutGuard status firstObserved _ _) (CutWindow first hard) expected@(AttachmentEpoch epoch) now observation =
+observe guard@(CutGuard status firstObserved _ _ _) (CutWindow first hard) expected@(AttachmentEpoch epoch) now observation =
   modifyMVarMasked_ status $ \case
     Cutting -> pure Cutting
     Live flight
@@ -103,7 +109,8 @@ withWorker worker action = bracket (forkIOWithUnmask (\unmask -> unmask worker))
 withCutGuard :: IO BootTime -> CutWindow -> CutOwner -> StageGrant -> AttachmentEpoch -> (CutGuard -> IO a) -> IO a
 withCutGuard clock window owner grant expected@(AttachmentEpoch epoch) action = mask $ \restore -> do
   unless (epoch > 0) (ioError (userError "RTB4 cut guard needs an armed epoch"))
-  guard@(CutGuard _ _ _ revoke) <- CutGuard <$> newMVar (Live BeforeEpoch) <*> newEmptyMVar <*> newEmptyMVar <*> newEmptyMVar
+  guard@(CutGuard _ _ _ revoke revokedResult) <-
+    CutGuard <$> newMVar (Live BeforeEpoch) <*> newEmptyMVar <*> newEmptyMVar <*> newEmptyMVar <*> newEmptyMVar
   let tick observed = (clock >>= \now -> observe guard window expected now observed)
         `catch` \(_ :: IOException) -> trigger guard ClockLost
       untilCut step = do
@@ -120,7 +127,7 @@ withCutGuard clock window owner grant expected@(AttachmentEpoch epoch) action = 
   checkGrant
   tick Nothing
   _ <- forkIOWithUnmask $ \unmask -> unmask $ readMVar revoke >>= \case
-    Revoke -> revokeController owner
+    Revoke -> try (revokeController owner) >>= putMVar revokedResult
     KeepSealed -> pure ()
   bracket_ (pure ()) finish $
     withWorker monitor $ withWorker sample $ withWorker stopped $ restore (action guard)

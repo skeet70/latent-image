@@ -348,6 +348,28 @@ haskell_library(
     ],
 )
 
+haskell_library(
+    name = "rtb4-supervisor",
+    srcs = ["FujiAF/Rtb4Supervisor.hs"],
+    ghcopts = _GHCOPTS,
+    src_strip_prefix = ".",
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":body-b-stock-archive-core",
+        ":camera-core",
+        ":rtb4-cut-guard",
+        ":rtb4-kernel-stage-lease",
+        ":rtb4-packet-authority",
+        ":rtb4-stage-reader",
+        ":rtb4-xhci-owner",
+        "//broker:core",
+        "//host:base",
+        "//host:filepath",
+        "//host:unix",
+        "//replacement/root_task:rtb4-archive",
+    ],
+)
+
 haskell_test(
     name = "rtb4-packet-authority-tests",
     srcs = ["Rtb4PacketAuthorityTest.hs"],
