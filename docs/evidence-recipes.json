@@ -16138,7 +16138,7 @@
   },
   {
     "id": "E-RTB4-SD-DRY-ADMISSION-150",
-    "claim": "The emulator-only dry probe tracks the covered stock SD read and write calls to their producer-local exits. The stable cold boot completed the fresh Task28 mount and published its one RAM-only marker at board tick {{mark_tick}}. It returned {{windows}} USB windows and accepted {{sd_writes}} SD writes. Two instruction-stepped controls changed the phase after the marker's LDREX. An ordinary read reached the stock entry with its original argument frame, and initialized clear completed its stock RAM clear. In both controls STREX failed and no marker was stored. The uncontested control marked before a later clear, although its final phase also read as spent.",
+    "claim": "The emulator-only dry probe tracks the covered stock SD read and write calls to their producer-local exits. A linked control returns through the non-SD bypass without retiring another active producer. The stable cold boot completed the fresh Task28 mount and published its one RAM-only marker at board tick {{mark_tick}}. It returned {{windows}} USB windows and accepted {{sd_writes}} SD writes. Two instruction-stepped controls changed the phase after the marker's LDREX. An ordinary read reached the stock entry with its original argument frame, and initialized clear completed its stock RAM clear. In both controls STREX failed and no marker was stored. The uncontested control marked before a later clear, although its final phase also read as spent.",
     "scope": "Exact FFBOOT {{boot}}, with dry probe {{probe}} on the guarded SD observer. The cold run watches the phase line through detached Finish. The separate controls step both modeled cores with the marker initially claimed, use the actual emitted read and clear hooks, and stop the read before stock setup. The isolated native cases also test a seeded active producer, a failed mount, and refusal to rearm after invalidation.",
     "notes": "This qualifies the RAM-only marker and the tested schedules. It does not cover every command, reset, power, IRQ or DMA producer, prove device quiescence at a function return, or establish serialization of a real launch or physical exclusive-monitor behavior. The held Body B candidate and #240 are unchanged.",
     "camera_state_change": "none",
@@ -16147,7 +16147,9 @@
       "private-data/scratch/main/runs/20270102T065916Z-rtb4-sd-dry-native/result/cases.txt",
       "private-data/scratch/main/runs/20270102T070035Z-rtb4-sd-dry-cold/result/media.json",
       "private-data/scratch/main/runs/20270102T070035Z-rtb4-sd-dry-cold/result/session.json",
-      "private-data/scratch/main/runs/20270102T070147Z-rtb4-sd-dry-races/result/races.txt"
+      "private-data/scratch/main/runs/20270102T070147Z-rtb4-sd-dry-races/result/races.txt",
+      "private-data/scratch/main/runs/20270102T115925Z-rtb4-sd-bypass-linked-control/result/input.txt",
+      "private-data/scratch/main/runs/20270102T115925Z-rtb4-sd-bypass-linked-control/result/cases.txt"
     ],
     "facts": [
       {"name":"firmware_sha256","path":"private-data/scratch/main/runs/20270101T174920Z-rtb4-cold-evidence-packet/result/vector.json","pointer":["inputs","dat"],"expected":"43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490"},

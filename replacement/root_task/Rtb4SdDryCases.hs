@@ -17,7 +17,7 @@ claimed = Phase 0x80000000
 marked = Phase 0x80000001
 spent = Phase 0x80000002
 
-data Seam = ReadEnter | WriteEnter | ReadExit | WriteExit | Abort | Clear | Attach Word32 | Handoff
+data Seam = ReadEnter | WriteEnter | ReadBypass | ReadExit | WriteExit | Abort | Clear | Attach Word32 | Handoff
 
 data Input = Input Phase Word32 Word32 Word32
 
@@ -48,6 +48,7 @@ controls =
   [ Control "read-starts-before-claim" ReadEnter (blank idle) (blank active) 1
   , Control "read-revokes-held-claim" ReadEnter (blank claimed) (blank spent) 1
   , Control "write-revokes-held-claim" WriteEnter (blank claimed) (blank spent) 1
+  , Control "read-bypass-does-not-retire-another-producer" ReadBypass (blank active) (blank active) 0
   , Control "read-exit-keeps-outer-producer" ReadExit (blank (Phase 2)) (blank active) 1
   , Control "last-write-exit-releases" WriteExit (blank active) (blank idle) 1
   , Control "abort-revokes-held-claim" Abort (blank claimed) (latch spent) 1
@@ -70,12 +71,12 @@ mkCase image functions (Control label seam initial expected _) = CaseSpec
   , caseProvenance = "Emitted emulator-only SD dry admission with the stock entry or continuation"
   , caseExclusion = "No stock SD command or cross-core interleaving executes."
   , caseEntry = addr start
-  , caseExit = addr caller
+  , caseExit = addr exit
   , caseRegions = [region (N.RegionId ("code-" ++ show at)) at ReadExecute bytes | (at, bytes) <- code]
-      ++ [region (N.RegionId "exit") caller ReadExecute (word32le 0xe12fff1e),
-          region (N.RegionId "state") dry ReadWrite (stateBytes initial), region (N.RegionId "stack") stack ReadWrite stackBytes]
-  , caseFunctions = (addr start, entryBytes) : (addr stop, 4) : functions
-  , caseInitial = regs ++ [(N.Cpsr, 0xa0000013), (N.Sp, sp), (N.Lr, caller)]
+      ++ [region (N.RegionId "exit") caller ReadExecute (assemble [0xe12fff1e, 0xe12fff1e]),
+          region (N.RegionId "state") dry ReadWrite (stateBytes initial), region (N.RegionId "stack") stack ReadWrite (stackFor seam)]
+  , caseFunctions = [(addr start, entryBytes), (addr stop, 4)] ++ [(addr lo, hi - lo) | (lo, hi) <- epilogue] ++ functions
+  , caseInitial = regs ++ [(N.Cpsr, 0xa0000013), (N.Sp, sp), (N.Lr, exit)]
   , caseExpectedStatus = N.StopAddress
   , caseExpectedRegisters = regs ++ [(N.Pc, stop), (N.Cpsr, flags), (N.Sp, stoppedSp), (N.Lr, link)]
   , caseExpectedMemory = [(N.RegionId "state", stateBytes expected)]
@@ -84,9 +85,11 @@ mkCase image functions (Control label seam initial expected _) = CaseSpec
   , caseKernel = Just (KernelCase (InstructionLimit 384) (Just (addr stop)) Nothing Nothing Nothing [] [] Nothing Nothing)
   }
   where
+    exit = case seam of ReadBypass -> caller + 4; _ -> caller
     (start, stop, link) = case seam of
       ReadEnter -> (0x6fa70c, 0x6f4910, 0x6fa710)
       WriteEnter -> (0x6fa248, 0x6f45d4, 0x6fa24c)
+      ReadBypass -> (0x6fa6e0, caller, exit)
       ReadExit -> (0x6f4b24, 0x6f4b28, caller)
       WriteExit -> (0x6f4908, 0x6f490c, caller)
       Abort -> (0x71fb60, 0x6f5480, 0x71fb64)
@@ -94,6 +97,7 @@ mkCase image functions (Control label seam initial expected _) = CaseSpec
       Attach flag -> (0x712220, if flag == 1 then 0x712228 else 0x71222c, caller)
       Handoff -> (0x71ff08, 0x71ff1c, caller)
     (fp, stoppedSp) = case seam of
+      ReadBypass -> (sp + 32, sp + 36)
       ReadExit -> (sp + 60, sp + 28)
       WriteExit -> (sp + 68, sp + 36)
       Clear -> (sp + 40, sp - 4)
@@ -109,11 +113,19 @@ mkCase image functions (Control label seam initial expected _) = CaseSpec
       Attach flag -> if flag == 1 then 0x60000013 else 0x20000013
       _ -> 0xa0000013
     entryBytes = case seam of Attach _ -> 8; _ -> 4
-    code = [(lo, G.sliceOf image lo hi) | (lo, hi) <- [(0xacf800, 0xacffa0), (start, start + entryBytes), (stop, stop + 4)]]
+    epilogue = case seam of ReadBypass -> [(0x6fa710, 0x6fa718)]; _ -> []
+    code = [(lo, G.sliceOf image lo hi) | (lo, hi) <-
+      [(0xacf800, 0xacffa0), (start, start + entryBytes)] ++ epilogue ++ [(stop, stop + 4) | stop /= caller]]
     region name at permission bytes = mkRegion name (addr at) (B.length bytes) permission bytes
 
 stackBytes :: B.ByteString
 stackBytes = B.replicate 160 0xa5 <> assemble [0x12345678, 0x23456789, 0x2c00] <> B.replicate 84 0xa5
+
+stackFor :: Seam -> B.ByteString
+stackFor ReadBypass =
+  B.take 160 stackBytes <> assemble [0x12340004, payload, 0, frame, 0x12340008, 0x12340009, 0x1234000a, sp + 32, caller] <>
+    B.drop 196 stackBytes
+stackFor _ = stackBytes
 
 main :: IO ()
 main = H.callerArguments 4 >>= \args -> case args of
@@ -137,7 +149,7 @@ main = H.callerArguments 4 >>= \args -> case args of
           stackOffset = case seam of Clear -> 156; _ -> 160
           expectedStack = case seam of
             Clear -> word32le (sp + 40) <> B.drop 160 stackBytes
-            _ -> B.drop 160 stackBytes
+            _ -> B.drop 160 (stackFor seam)
           expectedMemory = all (\(name, bytes) -> lookup name memory == Just bytes) (caseExpectedMemory spec)
           phaseWrites = length . filter ((== addr dry) . N.writeAddress) <$> N.provenanceWrites (N.nativeProvenance observation)
       H.ensure (N.nativeStatus observation == N.StopAddress && null bad && expectedMemory && phaseWrites == Just stores &&
