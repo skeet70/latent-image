@@ -7385,29 +7385,28 @@
   },
   {
     "id": "E-SHOT0-SAVE-OVERLAY-BOUNDARY-150",
-    "claim": "The SHOT0 child {{child}} cold-boots with the Rust EXIF writer and save file machine staged over stock overlay-46 bytes. Its {{changed_bytes}} changed FFBOOT bytes are confined to the declared overlay extents and image header. The SHOT0 parent and child both reach the end of the modeled shutter route without a still START, a save entry or a new file. All three existing photos are unchanged.",
-    "scope": "Matched ROM SD boots from SHOT0 parent {{parent}} with the same FFSYS, modeled card contents outside the boot files, v2 run document and contact plan. Both touch the same journal sector ranges; their changed-sector payloads differ. A second staging pass on the already changed child refuses the non-stock preimage.",
-    "notes": "This does not qualify saving on SHOT0. A separate stage on the APP1b DCF parent reproduces the image bytes outside the header of E-XM1-NATIVE-SD-OWNED-SAVE-150. The late placement adds no shutter admission and does not change the SHOT0 hardware packet.",
+    "claim": "The SHOT0 parent {{parent}} and child {{child}} save the same {{jpeg_bytes}}-byte DSCF3096.JPG after ROM SD boot on the admitted no-lens M 1/60 route. The child reaches the Rust EXIF and save entries and the existing owned DCF post-close worker. Independent FAT extraction and decoding match, and the three existing photos are unchanged.",
+    "scope": "One emulated shot per role with long-exposure NR off and the same 25 ms still document. The child's {{changed_bytes}} changed FFBOOT bytes stay within overlay 46 and the image header. Both roles end the sampled window with zero Root refusal and shutter-armed words. Changed card sector ranges match, but the sector bytes do not.",
+    "notes": "The earlier contact route reaches no still START or save entry on either role. The admitted route uses the frozen shot gate and the modeled still processor; this is not a physical shot, a shutter timing result, or permission to revise the SHOT0 hardware packet.",
     "camera_state_change": "none",
     "artifacts": [
-      "private-data/scratch/main/runs/20270102T105051Z-shot0-save-overlay-boundary/result/stage.json",
-      "private-data/scratch/main/runs/20270102T105051Z-shot0-save-overlay-boundary/result/parent/run.json",
-      "private-data/scratch/main/runs/20270102T105051Z-shot0-save-overlay-boundary/result/candidate/run.json",
-      "private-data/scratch/main/runs/20270102T105051Z-shot0-save-overlay-boundary/result/parent/card-changes.json",
-      "private-data/scratch/main/runs/20270102T105051Z-shot0-save-overlay-boundary/result/candidate/card-changes.json",
-      "private-data/scratch/main/runs/20270102T105051Z-shot0-save-overlay-boundary/result/repeat-refusal.txt",
-      "private-data/scratch/main/runs/20270102T105215Z-shot0-overlay-known-positive-bytes/result/verdict.json"
+      "private-data/scratch/main/runs/20270102T105051Z-shot0-save-overlay-boundary/result/verdict.json",
+      "private-data/scratch/main/runs/20270102T105757Z-shot0-save-overlay-admitted/result/parent/run.json",
+      "private-data/scratch/main/runs/20270102T105757Z-shot0-save-overlay-admitted/result/child/run.json",
+      "private-data/scratch/main/runs/20270102T105757Z-shot0-save-overlay-admitted/result/child/decoded-frame.txt",
+      "private-data/scratch/main/runs/20270102T105757Z-shot0-save-overlay-admitted/result/inputs.sha256"
     ],
     "facts": [
-      {"name":"firmware_sha256","path":"private-data/scratch/main/runs/20270102T105051Z-shot0-save-overlay-boundary/result/verdict.json","pointer":["firmware_sha256"]},
-      {"name":"parent","path":"private-data/scratch/main/runs/20270102T105051Z-shot0-save-overlay-boundary/result/verdict.json","pointer":["parent_ffboot"]},
-      {"name":"child","path":"private-data/scratch/main/runs/20270102T105051Z-shot0-save-overlay-boundary/result/verdict.json","pointer":["ffboot"]},
-      {"name":"changed_bytes","path":"private-data/scratch/main/runs/20270102T105051Z-shot0-save-overlay-boundary/result/verdict.json","pointer":["changed_boot_bytes"]},
-      {"name":"no_new_file","path":"private-data/scratch/main/runs/20270102T105051Z-shot0-save-overlay-boundary/result/verdict.json","pointer":["no_new_file"],"expected":true},
-      {"name":"no_save_entry","path":"private-data/scratch/main/runs/20270102T105051Z-shot0-save-overlay-boundary/result/verdict.json","pointer":["no_save_entry"],"expected":true},
-      {"name":"no_still_start","path":"private-data/scratch/main/runs/20270102T105051Z-shot0-save-overlay-boundary/result/verdict.json","pointer":["no_still_start"],"expected":true},
-      {"name":"unchanged_existing_photos","path":"private-data/scratch/main/runs/20270102T105051Z-shot0-save-overlay-boundary/result/verdict.json","pointer":["unchanged_existing_photos"],"expected":3},
-      {"name":"replacement_preimage_rejected","path":"private-data/scratch/main/runs/20270102T105051Z-shot0-save-overlay-boundary/result/verdict.json","pointer":["replacement_preimage_rejected"],"expected":true}
+      {"name":"firmware_sha256","path":"private-data/scratch/main/runs/20270102T110051Z-shot0-save-overlay-admission-verdict/result/verdict.json","pointer":["firmware_sha256"]},
+      {"name":"parent","path":"private-data/scratch/main/runs/20270102T110051Z-shot0-save-overlay-admission-verdict/result/verdict.json","pointer":["parent_ffboot"]},
+      {"name":"child","path":"private-data/scratch/main/runs/20270102T110051Z-shot0-save-overlay-admission-verdict/result/verdict.json","pointer":["child_ffboot"]},
+      {"name":"changed_bytes","path":"private-data/scratch/main/runs/20270102T110051Z-shot0-save-overlay-admission-verdict/result/verdict.json","pointer":["changed_boot_bytes"]},
+      {"name":"jpeg_bytes","path":"private-data/scratch/main/runs/20270102T110051Z-shot0-save-overlay-admission-verdict/result/verdict.json","pointer":["jpeg_bytes"],"expected":787494},
+      {"name":"same_jpeg","path":"private-data/scratch/main/runs/20270102T110051Z-shot0-save-overlay-admission-verdict/result/verdict.json","pointer":["same_jpeg"],"expected":true},
+      {"name":"same_decoded_frame","path":"private-data/scratch/main/runs/20270102T110051Z-shot0-save-overlay-admission-verdict/result/verdict.json","pointer":["same_decoded_frame"],"expected":true},
+      {"name":"filter_start_match","path":"private-data/scratch/main/runs/20270102T110051Z-shot0-save-overlay-admission-verdict/result/verdict.json","pointer":["filter_start_match"],"expected":true},
+      {"name":"unchanged_photos","path":"private-data/scratch/main/runs/20270102T110051Z-shot0-save-overlay-admission-verdict/result/verdict.json","pointer":["unchanged_photos"],"expected":3},
+      {"name":"replacement_preimage_rejected","path":"private-data/scratch/main/runs/20270102T110051Z-shot0-save-overlay-admission-verdict/result/verdict.json","pointer":["replacement_preimage_rejected"],"expected":true}
     ]
   },
   {
