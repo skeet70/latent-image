@@ -20,6 +20,7 @@ import FujiAF.Rtb4XhciOwner
 import FujiAF.Transport (realClock)
 import Replacement.RootTask.Rtb4Archive (acceptedGuardedArchive)
 import System.FilePath ((</>), isAbsolute)
+import System.IO.Error (tryIOError)
 import System.Posix.Files (fileMode, fileOwner, getFdStatus, isDirectory)
 import System.Posix.IO (OpenFileFlags(..), OpenMode(ReadOnly), closeFd, defaultFileFlags, openFd)
 import System.Posix.Types (Fd)
@@ -43,7 +44,7 @@ data OperatorLeg = OperatorLeg
   , awaitClosureWitness :: IO (Maybe ClosureWitness)
   }
 
-data RequestDelivery = NoticeDelivered | NoticeFailed
+data RequestDelivery = NoticeDelivered !BootTime | NoticeFailed
 
 runSupervisedPacket :: ReviewedPacket -> Fd -> (SpendBoundary -> IO ()) -> XhciOwner -> PacketFiles
   -> (StageGrant -> AttachmentEpoch -> IO (Maybe OperatorLeg)) -> IO (Either AuthorityFailure PacketProgress)
@@ -93,17 +94,16 @@ runSupervisedPacket reviewed slot checkOriginal controller (PacketFiles stock gu
 
 runLeg :: XhciOwner -> PacketAuthority -> StageGrant -> AttachmentEpoch -> StagePlan -> StageArchives
   -> (FilePath -> IO (Maybe AcceptedArchive)) -> OperatorLeg -> IORefRoute -> IO (Either AuthorityFailure PacketProgress)
-runLeg controller authority grant epoch plan paths verify leg chosen = do
-  started <- hostBootTime
+runLeg controller authority grant epoch plan paths verify leg chosen =
   withCutGuard hostBootTime (poweredWindow leg) (ownerCutSource controller) grant epoch $ \cut -> mask $ \restore -> do
     notice <- newEmptyMVar
     let notify = (do
           cause <- awaitCut cut
-          case cause of
-            ExchangeSealed -> pure ()
-            _ -> stopPacket authority
+          delivery <- case cause of
+            ExchangeSealed -> either (const NoticeFailed) NoticeDelivered <$> tryIOError hostBootTime
+            _ -> stopPacket authority >> pure NoticeFailed
           requestOperatorCut leg cause `onException` (abortCut cut >> stopPacket authority)
-          putMVar notice NoticeDelivered) `finally` void (tryPutMVar notice NoticeFailed)
+          putMVar notice delivery) `finally` void (tryPutMVar notice NoticeFailed)
         available = do
           cutIssued <- cutPending cut
           stopped <- stageStopRequested grant
@@ -116,7 +116,7 @@ runLeg controller authority grant epoch plan paths verify leg chosen = do
             ready <- if armed then permitOnAndAwaitAttachment leg cut else pure LegRefused
             active <- available
             if ready /= OriginalAttachmentPresented || not active then pure (Left NoAdmittedAttachment) else
-              fmap (fmap (\lease -> AdmittedStage epoch lease (closeLeg controller cut grant epoch started leg notice)))
+              fmap (fmap (\lease -> AdmittedStage epoch lease (closeLeg controller cut grant epoch leg notice)))
                 (acquireKernelStageLease grant epoch (decideIdleFreeze leg))
         route = StageRoute plan realClock paths acquire verify
         revoke = abortCut cut >> awaitRevocation cut
@@ -131,18 +131,18 @@ runLeg controller authority grant epoch plan paths verify leg chosen = do
 
 type IORefRoute = IORef (Maybe (StageGrant, StageRoute))
 
-closeLeg :: XhciOwner -> CutGuard -> StageGrant -> AttachmentEpoch -> BootTime -> OperatorLeg
+closeLeg :: XhciOwner -> CutGuard -> StageGrant -> AttachmentEpoch -> OperatorLeg
   -> MVar RequestDelivery -> IO (Maybe EndedAttachment)
-closeLeg controller cut grant epoch started leg notice = awaitCut cut >>= \case
+closeLeg controller cut grant epoch leg notice = awaitCut cut >>= \case
   ExchangeSealed -> maybe Nothing id <$> beforeClosure (closureDeadline leg) confirm
   _ -> pure Nothing
   where
     confirm = readMVar notice >>= \case
       NoticeFailed -> pure Nothing
-      NoticeDelivered -> awaitClosureWitness leg >>= \case
+      NoticeDelivered requested -> awaitClosureWitness leg >>= \case
         Just (ClosureWitness witnessedGrant witnessedEpoch supplyCut usbDetached)
           | witnessedGrant == grant && witnessedEpoch == epoch
-          , started <= supplyCut && supplyCut <= usbDetached && beforeHardCut (poweredWindow leg) supplyCut -> do
+          , requested <= supplyCut && supplyCut <= usbDetached && beforeHardCut (poweredWindow leg) supplyCut -> do
               now <- hostBootTime
               if usbDetached > now || now >= closureDeadline leg then pure Nothing else retire
         _ -> pure Nothing
