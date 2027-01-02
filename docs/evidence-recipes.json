@@ -15945,5 +15945,34 @@
       {"name":"return_word","path":"private-data/scratch/main/runs/20270102T034401Z-rtb4-guarded-task28-order/result/verdict.json","pointer":["stock_worker_return_word"],"expected":0},
       {"name":"earliest_attach","path":"private-data/scratch/main/runs/20270102T034401Z-rtb4-guarded-task28-order/result/verdict.json","pointer":["earliest_enumeration_tick"],"expected":31200000}
     ]
+  },
+  {
+    "id": "E-RTB4-GUARDED-FIXED-BANK-150",
+    "claim": "The fixed physical watch accounts for every write in the guarded RTB4 reservation from the loaded vector through detached Finish. All writers ran on core 0 in Task104 supervisor context at depth zero: {{root_writes}} Root receipt stores and {{lane_writes}} guard lane stores through the high alias, plus {{stack_writes}} stores to the switched guard stack through the low alias. There were {{after_lane}} Root stores after the last guard lane publication and {{after_root}} bank stores after the final Root publication. Replaying the writes against the actual vector bytes reconstructed all {{bank_bytes}} Finish bytes. All {{bank_reads}} bank windows in the ordered {{reads}}-window USB archive matched Finish.",
+    "scope": "One exact guarded FFBOOT {{boot}} cold no-key run in pinned FujiMod. The fixed watch covers physical [0xaca400,0xad1880), including the {{tail_ticks}}-tick tail with USB detached. No core-1, IRQ-context, or other bank writer was observed in this run. The guarded digest is admitted for this full range through Finish, not for receipt-only or early-end observation.",
+    "notes": "No claim applies after modeled Finish or to a different route, unexplored IRQ or DMA behavior, or real hardware. The archive does not certify physical USB attachment, controller retirement, stock restoration, or charger state.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/main/replay-rtb4-guard-bank.sh",
+      "private-data/scratch/main/adjudicate-rtb4-guard-bank.sh",
+      "private-data/scratch/main/rtb4-guard-bank.jq",
+      "private-data/scratch/main/runs/20270102T040056Z-rtb4-guarded-fixed-bank/result/gate.json",
+      "private-data/scratch/main/runs/20270102T040056Z-rtb4-guarded-fixed-bank/result/journal.v1"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/main/runs/20270101T174920Z-rtb4-cold-evidence-packet/result/vector.json","pointer":["inputs","dat"],"expected":"43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490"},
+      {"name":"boot","path":"private-data/scratch/main/runs/20270102T040056Z-rtb4-guarded-fixed-bank/result/staged.json","pointer":["ffboot_sha256"],"expected":"538be635f245919c5f4db6e315124f69a07d8765027fcc544d06bee89ab6f4e0"},
+      {"name":"reconstruction","path":"private-data/scratch/main/runs/20270102T040056Z-rtb4-guarded-fixed-bank/result/verdict.json","pointer":["reconstruction"],"expected":"exact vector-to-Finish"},
+      {"name":"writers","path":"private-data/scratch/main/runs/20270102T040056Z-rtb4-guarded-fixed-bank/result/verdict.json","pointer":["writers"],"operation":"length","expected":3},
+      {"name":"root_writes","path":"private-data/scratch/main/runs/20270102T040056Z-rtb4-guarded-fixed-bank/result/verdict.json","pointer":["writers","1","stores"],"expected":2142},
+      {"name":"lane_writes","path":"private-data/scratch/main/runs/20270102T040056Z-rtb4-guarded-fixed-bank/result/verdict.json","pointer":["writers","0","stores"],"expected":39},
+      {"name":"stack_writes","path":"private-data/scratch/main/runs/20270102T040056Z-rtb4-guarded-fixed-bank/result/verdict.json","pointer":["writers","2","stores"],"expected":145},
+      {"name":"after_lane","path":"private-data/scratch/main/runs/20270102T040056Z-rtb4-guarded-fixed-bank/result/verdict.json","pointer":["bank_stores_after_last_lane_publication"],"expected":71},
+      {"name":"after_root","path":"private-data/scratch/main/runs/20270102T040056Z-rtb4-guarded-fixed-bank/result/verdict.json","pointer":["bank_stores_after_root_publication"],"expected":0},
+      {"name":"bank_bytes","path":"private-data/scratch/main/runs/20270102T040056Z-rtb4-guarded-fixed-bank/result/verdict.json","pointer":["bytes"],"expected":29824},
+      {"name":"bank_reads","path":"private-data/scratch/main/runs/20270102T040056Z-rtb4-guarded-fixed-bank/result/verdict.json","pointer":["matched_finish_usb_windows"],"expected":66},
+      {"name":"reads","path":"private-data/scratch/main/runs/20270102T040056Z-rtb4-guarded-fixed-bank/result/verdict.json","pointer":["usb_windows"],"expected":71},
+      {"name":"tail_ticks","path":"private-data/scratch/main/runs/20270102T040056Z-rtb4-guarded-fixed-bank/result/verdict.json","pointer":["tail_ticks"],"expected":12000000}
+    ]
   }
 ]

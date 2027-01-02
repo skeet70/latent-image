@@ -1924,6 +1924,14 @@ Scope: Exact FFBOOT 538be635f245919c5f4db6e315124f69a07d8765027fcc544d06bee89ab6
 
 <!-- /evidence-record E-XM1-ROOT-RTB4-TIER1-GUARDED-READ-150 -->
 
+<!-- evidence-record E-RTB4-GUARDED-FIXED-BANK-150 -->
+
+E-RTB4-GUARDED-FIXED-BANK-150: The fixed physical watch accounts for every write in the guarded RTB4 reservation from the loaded vector through detached Finish. All writers ran on core 0 in Task104 supervisor context at depth zero: 2142 Root receipt stores and 39 guard lane stores through the high alias, plus 145 stores to the switched guard stack through the low alias. There were 71 Root stores after the last guard lane publication and 0 bank stores after the final Root publication. Replaying the writes against the actual vector bytes reconstructed all 29824 Finish bytes. All 66 bank windows in the ordered 71-window USB archive matched Finish.
+
+Scope: One exact guarded FFBOOT 538be635f245919c5f4db6e315124f69a07d8765027fcc544d06bee89ab6f4e0 cold no-key run in pinned FujiMod. The fixed watch covers physical [0xaca400,0xad1880), including the 12000000-tick tail with USB detached. No core-1, IRQ-context, or other bank writer was observed in this run. The guarded digest is admitted for this full range through Finish, not for receipt-only or early-end observation.
+
+<!-- /evidence-record E-RTB4-GUARDED-FIXED-BANK-150 -->
+
 `root-telemetry-check rtb4-guard-normal STAGED_JSON FFBOOT FFSYS READ_ARCHIVE_DIR` checks the one-pass `journal.v1` against the 71 planned windows and the digests of the captured payloads in `ram/`. A normal result requires Root's `CleanupIntent` with successful in-range registration, the three ordered core-0 guard admissions, and a pristine core 1. It checks an offline archive, not physical attachment identity. `rtb4-guard` still decodes captured RAM without classifying it as the normal route.
 
 <!-- evidence-record E-BIG45-OGC-KVM-XHCI-BOOT -->

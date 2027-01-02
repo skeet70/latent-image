@@ -22,6 +22,7 @@ const GUARD_SHA256: &str = "508e0dbd1ca742e89ad282978486d56d4c0b92cbfdd142b5c311
 const C1_RUN_SHA256: &str = "08ca51489a7e634baca898f66f3ff8762e3c67ce8b2ba74b0d3756741924e7d7";
 const C1_NAND_SHA256: &str = "8f41be151e631f9ea93f0a408b4eca6ba1f5285873dbe175d48b30eed473929e";
 const RTB4_FFBOOT_SHA256: &str = "62eee8f3fbddde76bc387cbca1100ee781be6d54ded9f7d6aeefa95f3704fbc6";
+const RTB4_GUARDED_FFBOOT_SHA256: &str = "538be635f245919c5f4db6e315124f69a07d8765027fcc544d06bee89ab6f4e0";
 const RTB4_BANK_START: u64 = 0x00ac_a400;
 const RTB4_RECEIPT_START: u64 = 0x00ad_0000;
 const RTB4_BANK_END: u64 = 0x00ad_1880;
@@ -211,10 +212,12 @@ impl Gate {
             if role != Role::InstallerComparison
                 || ranges.len() > 4
                 || ranges.iter().any(|range| {
-                    range.end > input.ffboot_bytes.get() as u64
-                        || (range.end - range.start > 64
-                            && !(input.ffboot_sha256.0 == RTB4_FFBOOT_SHA256
-                                && matches!((range.start, range.end), (RTB4_RECEIPT_START | RTB4_BANK_START, RTB4_BANK_END))))
+                    let pinned = matches!(
+                        (input.ffboot_sha256.0.as_str(), range.start, range.end),
+                        (RTB4_FFBOOT_SHA256, RTB4_BANK_START | RTB4_RECEIPT_START, RTB4_BANK_END)
+                            | (RTB4_GUARDED_FFBOOT_SHA256, RTB4_BANK_START, RTB4_BANK_END)
+                    );
+                    range.end > input.ffboot_bytes.get() as u64 || (range.end - range.start > 64 && !pinned)
                 })
                 || ranges.windows(2).any(|pair| pair[0].end > pair[1].start) {
                 return Err("native SD application writes need disjoint bounded loaded-memory ranges".into());
