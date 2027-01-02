@@ -46,7 +46,7 @@ data Site
   | InitializationCall | ProducerReturn | PopulationEntry | PopulationAllocated | PopulationReturn
   | InitializerEntry | InitializerReturn | ReleaseEntry | ReleaseClear | ReleaseReturn | ReleaseInvalid
   | SaveCaller | SaveContinuation | SaveEntry | SaveCompletion | ReleaseCompletion
-  | SaveStatusCommitted | SaveSignal | ReleaseSignal
+  | SaveCloseCall | SaveCloseContinuation | SaveStatusCommitted | SaveSignal | ReleaseSignal
   | PermitCallerA | PermitCallerB | PermitEntry | Resolver
   | StorageDirect | StorageThree | ReleaseRegistration
   deriving (Eq, Ord, Show, Enum, Bounded)
@@ -100,6 +100,9 @@ sourceWord bytes address = do
   require SourceMismatch (address >= imageBase) "source address precedes image5"
   wordAt bytes (fromIntegral (address - imageBase))
 
+saveCloseContinuation :: Address
+saveCloseContinuation = Address 0x011d53fc
+
 stockSites :: [(Site, Word32)]
 stockSites =
   [ (AllocatorEntry,0xe88d88),(AllocatorReturn,0xe88e18)
@@ -110,6 +113,7 @@ stockSites =
   , (ReleaseEntry,0xe87d80),(ReleaseClear,0xe87dc0),(ReleaseReturn,0xe87dc4),(ReleaseInvalid,0xe87dd0)
   , (SaveCaller,0xe99e8c),(SaveContinuation,0xe99e90),(SaveEntry,0xe518c0)
   , (SaveCompletion,0xe4e5dc),(ReleaseCompletion,0xe4e5a8)
+  , (SaveCloseCall,addressValue saveCloseContinuation-4),(SaveCloseContinuation,addressValue saveCloseContinuation)
   , (SaveStatusCommitted,0xe4e618),(SaveSignal,0xe4e63c),(ReleaseSignal,0xe4e5d4)
   , (PermitCallerA,0xe6a754),(PermitCallerB,0xe6bb90),(PermitEntry,0xe7e95c),(Resolver,0xe77168)
   , (StorageDirect,0x11d5600),(StorageThree,0x11d5688),(ReleaseRegistration,0x11d5714)
@@ -289,7 +293,10 @@ data RamStatus = Complete | OutsideRam | ReadFailed | ByteLimit deriving (Eq, Sh
 data Span = Span Address Int RamStatus B.ByteString deriving (Eq, Show)
 data Sample = Sample Tick Context [Span] deriving (Eq, Show)
 data Snapshot = Snapshot Sample [CatalogueRow] deriving (Eq, Show)
-data Event = Event Site Address [Word32] Sample deriving (Eq, Show)
+newtype ArmMode = ArmMode Word32 deriving (Eq, Ord, Show)
+data CloseFrame = CloseFrame !Address !Address !ArmMode deriving (Eq, Ord, Show)
+data CallRegisters = CallRegisters !Address !(Maybe CloseFrame) deriving (Eq, Show)
+data Event = Event Site Address [Word32] CallRegisters Sample deriving (Eq, Show)
 
 context :: Value -> Either Refusal Context
 context value = do
@@ -486,10 +493,16 @@ parseEvent source program raw = do
   require WireMismatch (length (registers :: [Word32]) == 4) "lifecycle event requires r0-r3"
   _ <- globals sample
   _ <- selectRow source sample
-  pure (Event site address registers sample)
+  sp <- Address <$> field "sp" raw
+  lr <- Address <$> field "lr" raw
+  cpsr <- field "cpsr" raw
+  let Sample _ (Context _ _ fp _ _) _ = sample
+      frame = if cpsr .&. 0x01000020 == 0 then Just (CloseFrame sp (Address fp) (ArmMode (cpsr .&. 0x1f))) else Nothing
+  pure (Event site address registers (CallRegisters lr frame) sample)
 
 data Producer = Producer Address Address deriving (Eq, Show)
 data SaveCall = SaveCall Frame Address deriving (Eq, Show)
+data CloseCall = CloseCalled !Callback !Tick | CloseEntered !Tick
 data Observer = Observer
   { nextCursor :: C.Cursor, lastTick :: Maybe Tick, observations :: [Value]
   , observedCounts :: M.Map Site Word64, allocatedSlot :: Maybe (Slot,Frame)
@@ -499,10 +512,11 @@ data Observer = Observer
   , unrelatedEvents :: Word64
   , saveOrigin :: Maybe ProgramPath
   , matchedSaveReturns :: Word64
+  , closeCalls :: M.Map CloseFrame CloseCall, matchedCallbackReturns :: Word64
   , retainedLoss :: Bool, lastPagePending :: Word64, boundaryComplete :: Bool
   }
 initialObserver :: Observer
-initialObserver = Observer C.initialCursor Nothing [] M.empty Nothing [] [] [] [] 0 0 [] 0 Nothing 0 False 0 False
+initialObserver = Observer C.initialCursor Nothing [] M.empty Nothing [] [] [] [] 0 0 [] 0 Nothing 0 M.empty 0 False 0 False
 pushObservation :: Tick -> Value -> Observer -> Either Refusal Observer
 pushObservation tick value observer = do
   require EvidenceBoundExceeded (observedDetails observer < 4096) "lifecycle observation limit exceeded"
@@ -510,7 +524,7 @@ pushObservation tick value observer = do
   pure observer {lastTick=Just tick,observations=value:observations observer,observedDetails=observedDetails observer+1}
 
 observeEvent :: Source -> Program -> Observer -> Event -> Either Refusal Observer
-observeEvent source program observer (Event site address registers sample@(Sample tick (Context r4 r5 r11 _ _) _)) = do
+observeEvent source program observer (Event site address registers (CallRegisters link closeFrame) sample@(Sample tick (Context r4 r5 r11 _ _) _)) = do
   let r0 = registers !! 0
       r1 = registers !! 1
       r2 = registers !! 2
@@ -543,7 +557,7 @@ observeEvent source program observer (Event site address registers sample@(Sampl
         Just OwnedPath -> [ownedCallbacks]
         Nothing -> nub [stockCallbacks,ownedCallbacks]
       callbackWord (Callback callback) = addressValue callback
-  require EvidenceBoundExceeded (all (<=64) [length (producers observer),length (initializerFrames observer),length (releaseSlots observer),length (saveCalls observer),length (callbackInputs observer)])
+  require EvidenceBoundExceeded (all (<=64) [length (producers observer),length (initializerFrames observer),length (releaseSlots observer),length (saveCalls observer),length (callbackInputs observer),M.size (closeCalls observer)])
     "lifecycle call nesting exceeds bound"
   case site of
     AllocatorReturn | r0 == 0xffffffff -> record (object ["allocator_exhausted" .= True]) observer {allocatedSlot=Nothing}
@@ -651,11 +665,29 @@ observeEvent source program observer (Event site address registers sample@(Sampl
         "release callback differs from observed save path or declared program symbols"
       task <- Task <$> readWord sample (Address 0x155ccbc)
       record (object ["callback" .= r0,"task" .= taskValue task,"registration_only" .= True]) observer
+    SaveCloseCall -> do
+      let target = Callback (Address r4)
+          saves = map fst [stockCallbacks, ownedCallbacks]
+          update frame
+            | target `elem` saves = M.insert frame (CloseCalled target tick)
+            | otherwise = M.delete frame
+      record (object ["callback_target" .= r4]) observer {closeCalls=maybe id update closeFrame (closeCalls observer)}
     SaveCompletion -> do
       task <- Task <$> readWord sample (Address 0x155ccb8)
+      let entered frame current = case M.lookup frame current of
+            Just (CloseCalled target calledAt) | target == Callback address && calledAt < tick -> M.insert frame (CloseEntered tick) current
+            _ -> current
+          calls = if link == saveCloseContinuation then maybe id entered closeFrame (closeCalls observer) else closeCalls observer
       record (object ["completion_input" .= r0,"sampled_task" .= taskValue task
         ,"expected_status_if_body_returns" .= completionStatus (CompletionCode r0),"callback_return_unobserved" .= True])
-        observer {callbackInputs=CompletionCode r0:callbackInputs observer}
+        observer {callbackInputs=CompletionCode r0:callbackInputs observer,closeCalls=calls}
+    SaveCloseContinuation -> do
+      let returned = case closeFrame >>= (`M.lookup` closeCalls observer) of
+            Just (CloseEntered enteredAt) -> enteredAt < tick
+            _ -> False
+      record (object ["save_callback_return_observed" .= returned]) observer
+        {closeCalls=maybe id M.delete closeFrame (closeCalls observer)
+        ,matchedCallbackReturns=matchedCallbackReturns observer + (if returned then 1 else 0)}
     ReleaseCompletion -> do
       task <- Task <$> readWord sample (Address 0x155ccbc)
       record (object ["sampled_task" .= taskValue task,"callback_return_unobserved" .= True]) observer
@@ -753,6 +785,8 @@ observationValue observer = object
   ,"software_save_call_return_observed" .= (matchedSaveReturns observer > 0)
   ,"matched_save_call_returns" .= matchedSaveReturns observer
   ,"callback_status_commit_observed" .= (M.findWithDefault 0 SaveStatusCommitted (observedCounts observer) > 0)
+  ,"save_callback_return_observed" .= (matchedCallbackReturns observer > 0 && not (retainedLoss observer)
+    && lastPagePending observer == 0 && boundaryComplete observer)
   ,"save_completion_proved" .= False,"callback_retirement_proved" .= False,"global_free_or_reuse_proved" .= False
   ,"stop_context" .= ("prefix-only; execution stop is supplied by orchestration" :: T.Text)]
 

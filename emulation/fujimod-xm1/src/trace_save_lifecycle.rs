@@ -272,7 +272,7 @@ pub(super) fn event(
     let mut ram = CaptureRam::default();
     globals(&mut ram, session, &views);
     let observe_frame = scope.observes_frame(address);
-    if observe_frame || scope.owned_instruction(address) {
+    if observe_frame || scope.owned_instruction(address) || matches!(address.0, 0x011d53f8 | 0x011d53fc) {
         ram.view(session, &views, address, 4);
     }
     if !observe_frame {
