@@ -306,6 +306,7 @@ haskell_test(
         ":rtb4-packet-authority",
         ":rtb4-stage-reader",
         "//broker:core",
+        "//host:aeson",
         "//host:base",
         "//host:bytestring",
         "//host:directory",

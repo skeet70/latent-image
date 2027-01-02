@@ -1,11 +1,16 @@
 {-# LANGUAGE LambdaCase #-}
+{-# LANGUAGE OverloadedStrings #-}
 module Main (main) where
 
 import Control.Concurrent (forkFinally, newEmptyMVar, putMVar, readMVar, takeMVar, throwTo)
-import Control.Exception (AsyncException(ThreadKilled), bracket, fromException, throwIO)
+import Control.Exception (AsyncException(ThreadKilled), IOException, bracket, fromException, throwIO, try)
 import Control.Monad ((>=>), forM_, unless, void, when)
-import Data.Either (lefts, rights)
+import qualified Data.Aeson as J
+import qualified Data.Aeson.KeyMap as K
+import Data.Bits (xor)
 import qualified Data.ByteString as B
+import qualified Data.ByteString.Char8 as C
+import Data.Either (lefts, rights)
 import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Word (Word8, Word64)
 import FujiAF.BodyBStockArchive (acceptStockCapture, acceptStockRestoration, acceptedPrecheckDigest, acceptedStockPre, precheckDigest)
@@ -15,7 +20,7 @@ import qualified FujiAF.Rtb4PacketAuthority as A
 import qualified FujiAF.Rtb4ReadStage as R
 import FujiAF.StoredGate (openReplyTail)
 import FujiAF.Transport (Clock(..), Descriptors(..))
-import Replacement.RootTask.Rtb4Archive (acceptedGuardedArchive)
+import Replacement.RootTask.Rtb4Archive (acceptedGuardedArchive, guardedFreezeReport, readGuardedRtb4Image)
 import System.Directory (copyFile, doesPathExist, getTemporaryDirectory, listDirectory, removeDirectoryRecursive, renameFile)
 import System.Environment (getArgs, lookupEnv)
 import System.FilePath ((</>))
@@ -162,6 +167,63 @@ data GuardedFixture = GuardedFixture
   , guardSystemPath :: FilePath
   , guardRamPath :: FilePath
   }
+
+freezeControls :: FilePath -> FilePath -> FilePath -> FilePath -> String -> FilePath -> GuardedFixture -> IO ()
+freezeControls root stockPlan manifest receipt hash stockPath fixture = do
+  digest <- right (precheckDigest hash)
+  pre <- acceptedStockPre stockPlan manifest receipt digest stockPath
+  plan <- R.prepareGuardedRtb4 pre (guardPlanPath fixture)
+  let normal = root </> "never-normal"
+      frozen = root </> "guarded-freeze"
+      journalPath = frozen </> "journal.v1"
+      staged = guardStagedPath fixture
+      boot = guardBootPath fixture
+      sys = guardSystemPath fixture
+      claim R.BeforeNormal = pure R.BeginFreeze
+      claim R.AfterNormal = fail "freeze must not follow a normal capture"
+      end reason = do
+        check "freeze ends without a normal close grant" (reason == R.ReadAborted)
+        pure (R.LeaseEnded R.SoftwareDrained)
+  clock <- fixtureClock 2000000000
+  lease <- fixtureLease stockPath (guardRamPath fixture) (R.stagePlanIdentity plan) claim end
+  result <- R.runReadStage (R.StageOwner (\_ -> pure (Right lease))) plan clock (R.StageArchives normal frozen)
+  check "a full guarded freeze is still a diagnostic capture" (case result of
+    R.StageFinished _ (R.FreezeVerdict (R.ArchiveCaptured 71 _)) (R.LeaseEnded R.SoftwareDrained) -> True
+    _ -> False)
+  image <- readGuardedRtb4Image staged boot sys
+  let report state count hasTelemetry = guardedFreezeReport image frozen >>= \case
+        J.Object fields -> do
+          check "the report identifies a diagnostic, not a normal archive"
+            (K.lookup "scope" fields == Just (J.String "FreezeDiagnosticArchive"))
+          check "freeze report preserves the journal ending" (K.lookup "journal_state" fields == Just (J.String state))
+          check "freeze report counts only verified windows" (K.lookup "windows_captured" fields == Just (J.Number count))
+          check "the full capture contains telemetry and a prefix does not" (case K.lookup "telemetry" fields of
+            Just J.Object{} -> hasTelemetry
+            Just J.Null -> not hasTelemetry
+            _ -> False)
+        _ -> fail "missing freeze diagnostic report"
+      rejected :: IO a -> IO ()
+      rejected action = do
+        outcome <- try (void action) :: IO (Either IOException ())
+        check "unexpected archive acceptance" (either (const True) (const False) outcome)
+  report "complete" 71 True
+  rejected (acceptedGuardedArchive staged boot sys frozen)
+  journal <- B.readFile journalPath
+  let prefix marker = C.unlines (takeWhile (not . C.isInfixOf marker) (C.lines journal))
+      partial = prefix "\"ram-read\",\"pass=0;index=3;"
+      noClose = prefix "\"close-reply\""
+  B.writeFile journalPath (noClose <> "(1,\"camera\",\"\",\"session-uncertain\",\"close stopped\")\n")
+  report "uncertain" 71 True
+  B.writeFile journalPath (partial <> "(1,\"camera\",\"")
+  report "incomplete" 3 False
+  B.writeFile journalPath (partial <> "(1,\"camera\",\"\",\"close-reply\",\"\")\n")
+  rejected (guardedFreezeReport image frozen)
+  B.writeFile journalPath partial
+  let firstWindow = frozen </> "ram" </> (ramCaptureName 0 0x40aca400 ++ ".bin")
+  source <- B.readFile firstWindow
+  (firstByte, rest) <- maybe (fail "identity window missing") pure (B.uncons source)
+  B.writeFile firstWindow (B.cons (firstByte `xor` 1) rest)
+  rejected (guardedFreezeReport image frozen)
 
 data RestorationCase = Ordered | ReusedEpoch | OtherPrecheck | OtherPostArchive | OtherGuardOutgoing deriving (Eq)
 
@@ -405,5 +467,7 @@ main = do
       [] -> pure ()
       ["--stock-precheck", plan, manifest, receipt, digest, path, guardPlan, staged, boot, sys, ram, post] ->
         stageControls root plan manifest receipt path digest (GuardedFixture guardPlan staged boot sys ram) post
-      _ -> fail "expected --stock-precheck PLAN MANIFEST RECEIPT SHA256 ARCHIVE GUARDED_PLAN STAGED FFBOOT FFSYS GUARD_RAM POST_ARCHIVE"
+      ["--guarded-freeze", plan, manifest, receipt, digest, path, guardPlan, staged, boot, sys, ram] ->
+        freezeControls root plan manifest receipt digest path (GuardedFixture guardPlan staged boot sys ram)
+      _ -> fail "expected --stock-precheck PLAN MANIFEST RECEIPT SHA256 ARCHIVE GUARDED_PLAN STAGED FFBOOT FFSYS GUARD_RAM POST_ARCHIVE or --guarded-freeze without POST_ARCHIVE"
   putStrLn "RTB4 packet authority checks passed"

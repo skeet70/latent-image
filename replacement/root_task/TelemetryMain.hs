@@ -287,6 +287,9 @@ main = getArgs >>= \args -> case args of
   ["rtb4-guard-normal", staged, bootPath, sysPath, directory] -> do
     image <- Archive.readGuardedRtb4Image staged bootPath sysPath
     Archive.guardedNormalReport image directory >>= L.putStrLn . encode
+  ["rtb4-guard-freeze", staged, bootPath, sysPath, directory] -> do
+    image <- Archive.readGuardedRtb4Image staged bootPath sysPath
+    Archive.guardedFreezeReport image directory >>= L.putStrLn . encode
   ["task60-posted-publication", env, ids] -> do
     envelopes <- H.readRegular 216 env
     publications <- H.readRegular 36 ids
@@ -359,4 +362,4 @@ main = getArgs >>= \args -> case args of
     L.putStrLn (encode (case result of
       NotInitialized -> object ["initialized" .= False]
       Initialized events -> object ["initialized" .= True, "calls" .= map callValue events]))
-  _ -> H.failH "usage: root-telemetry-check (STAGED_JSON TRACE_BIN | registration RECORD_BIN | milestones RECORD_BIN | boundary RECORD_LO RECORD_HI | rtb3-plan | rtb3 STAGED_JSON READ_RAM_DIR | rtb4-plan | rtb4 STAGED_JSON STAGED_FFBOOT STAGED_FFSYS READ_RAM_DIR | rtb4-guard-plan STAGED_JSON STAGED_FFBOOT STAGED_FFSYS | rtb4-guard STAGED_JSON STAGED_FFBOOT STAGED_FFSYS READ_RAM_DIR | rtb4-guard-normal STAGED_JSON STAGED_FFBOOT STAGED_FFSYS READ_ARCHIVE_DIR | startup-receipt RECORD_BIN | task60-posted-publication ENVELOPES IDS | task60-cold-publication ENVELOPES_LO ENVELOPES_HI IDS_LO IDS_HI LATCHES_LO LATCHES_HI CALLS_LO CALLS_HI)"
+  _ -> H.failH "usage: root-telemetry-check (STAGED_JSON TRACE_BIN | registration RECORD_BIN | milestones RECORD_BIN | boundary RECORD_LO RECORD_HI | rtb3-plan | rtb3 STAGED_JSON READ_RAM_DIR | rtb4-plan | rtb4 STAGED_JSON STAGED_FFBOOT STAGED_FFSYS READ_RAM_DIR | rtb4-guard-plan STAGED_JSON STAGED_FFBOOT STAGED_FFSYS | rtb4-guard STAGED_JSON STAGED_FFBOOT STAGED_FFSYS READ_RAM_DIR | rtb4-guard-normal STAGED_JSON STAGED_FFBOOT STAGED_FFSYS READ_ARCHIVE_DIR | rtb4-guard-freeze STAGED_JSON STAGED_FFBOOT STAGED_FFSYS READ_ARCHIVE_DIR | startup-receipt RECORD_BIN | task60-posted-publication ENVELOPES IDS | task60-cold-publication ENVELOPES_LO ENVELOPES_HI IDS_LO IDS_HI LATCHES_LO LATCHES_HI CALLS_LO CALLS_HI)"

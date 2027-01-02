@@ -1,7 +1,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 module Replacement.RootTask.Rtb4Archive
   ( readUnguardedRtb4Image, readGuardedRtb4Image, rtb4Capture, guardedRtb4Plan
-  , decodeRtb4Read, decodeGuardedRead, guardedReport, guardedNormalReport
+  , decodeRtb4Read, decodeGuardedRead, guardedReport, guardedNormalReport, guardedFreezeReport
   , AcceptedGuardedArchive, acceptedGuardedArchive, guardedArchiveDigests
   ) where
 
@@ -12,7 +12,7 @@ import Data.Aeson.Types (Parser)
 import Data.Bits ((.&.))
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
-import Data.List (stripPrefix)
+import Data.List (isPrefixOf, stripPrefix)
 import qualified Data.Map.Strict as M
 import Data.Word (Word32, Word64)
 import qualified Emulation.Sha256 as SHA
@@ -143,16 +143,22 @@ guardedRtb4Plan = object ["windows" .= zipWith planWindow [0 :: Int ..] guardedW
       in object ["index" .= index, "address" .= ("0x" ++ hexAddress address)
                 , "length" .= extent, "purpose" .= windowPurpose window]
 
+data ArchiveRead = NormalArchive | FreezeArchive deriving (Eq)
+
+archiveReadName :: ArchiveRead -> String
+archiveReadName NormalArchive = "read-ram"
+archiveReadName FreezeArchive = "freeze-read-ram"
+
 data ReadRamEvent
   = Prepared !String | StageComplete !String | Identity !String | PassZero
-  | RamRead !String | CloseReply | ReadComplete !String | Uncertain
+  | RamRead !String | CloseReply | ReadComplete !ArchiveRead !String | Uncertain
   deriving (Eq)
 
 journalEvent :: C.ByteString -> Either String (Maybe ReadRamEvent)
 journalEvent line = case readMaybe (C.unpack line) of
   Just (1 :: Int, "camera" :: String, _ :: String, kind :: String, body :: String) -> case kind of
     "prepared" -> pure (Just (Prepared body))
-    "stage-complete" | body `elem` ["init", "list", "open", "claim", "release", "close", "exit", "borrow-attachment"] ->
+    "stage-complete" | body `elem` ["init", "list", "open", "claim", "release", "close", "exit", "borrow-attachment", "borrow-freeze-attachment"] ->
       pure (Just (StageComplete body))
     "identity" -> pure (Just (Identity body))
     "pass-start"
@@ -161,7 +167,8 @@ journalEvent line = case readMaybe (C.unpack line) of
       | otherwise -> Left "RTB4 journal has an unexpected pass"
     "ram-read" -> pure (Just (RamRead body))
     "close-reply" -> pure (Just CloseReply)
-    "read-ram-complete-stock-unverified" -> pure (Just (ReadComplete body))
+    "read-ram-complete-stock-unverified" -> pure (Just (ReadComplete NormalArchive body))
+    "freeze-read-ram-complete-stock-unverified" -> pure (Just (ReadComplete FreezeArchive body))
     "session-uncertain" -> pure (Just Uncertain)
     _ -> pure Nothing
   _ -> Left "invalid RTB4 journal record"
@@ -170,45 +177,67 @@ type ReadWindow = Word32 -> Int -> IO B.ByteString
 
 data Acquisition = DiscoveryOrLease | LeasedOnly
 
+preparedRead :: ArchiveRead -> ReadRamEvent
+preparedRead kind = Prepared (archiveReadName kind ++ ";windows=" ++ count
+  ++ ";passes=1;interval-ms=0;read-requests=" ++ count ++ ";writes=none")
+  where
+    count = show (length guardedWindows)
+
+completedRead :: ArchiveRead -> ReadRamEvent
+completedRead kind = ReadComplete kind (show (length guardedWindows) ++ " read requests;passes=1;no write sent")
+
+readJournal :: FilePath -> IO B.ByteString
+readJournal directory = H.readRegular (1024 * 1024) (directory </> "journal.v1")
+
+parseJournal :: B.ByteString -> IO [ReadRamEvent]
+parseJournal journal = do
+  events <- either H.failH pure (traverse journalEvent (C.lines journal))
+  pure [event | Just event <- events]
+
+captureRows :: FilePath -> [GuardedWindow] -> IO [((Word32, B.ByteString), ReadRamEvent)]
+captureRows directory requested = forM (zip [0 :: Int ..] requested) $ \(index, window) -> do
+  let (address, extent) = windowCoordinates window
+  bytes <- rtb4Capture (directory </> "ram") address extent
+  let row = "pass=0;index=" ++ show index ++ ";address=0x" ++ hexAddress address
+         ++ ";length=" ++ show extent ++ ";purpose=" ++ windowPurpose window ++ ";sha256=" ++ sha256 bytes
+  pure ((address, bytes), RamRead row)
+
+archivedWindow :: [(Word32, B.ByteString)] -> ReadWindow
+archivedWindow captured = readWindow
+  where
+    windows = M.fromList captured
+    readWindow address extent = case M.lookup address windows of
+      Just bytes | B.length bytes == extent -> pure bytes
+      _ -> H.failH "RTB4 archive window is outside the captured plan"
+
 readNormalArchive :: Acquisition -> FilePath -> IO (ReadWindow, B.ByteString)
 readNormalArchive acquisition directory = do
-  journal <- H.readRegular (1024 * 1024) (directory </> "journal.v1")
+  journal <- readJournal directory
   unless (C.isSuffixOf "\n" journal) (H.failH "RTB4 journal ends in an incomplete record")
-  events <- either H.failH pure (traverse journalEvent (C.lines journal))
-  captures <- forM (zip [0 :: Int ..] guardedWindows) $ \(index, window) -> do
-    let (address, extent) = windowCoordinates window
-    bytes <- rtb4Capture (directory </> "ram") address extent
-    let row = "pass=0;index=" ++ show index ++ ";address=0x" ++ hexAddress address
-           ++ ";length=" ++ show extent ++ ";purpose=" ++ windowPurpose window ++ ";sha256=" ++ sha256 bytes
-    pure ((address, bytes), RamRead row)
-  let count = show (length guardedWindows)
-      expected acquire release = [Prepared ("read-ram;windows=" ++ count ++ ";passes=1;interval-ms=0;read-requests=" ++ count ++ ";writes=none")]
-        ++ map StageComplete acquire
+  events <- parseJournal journal
+  captures <- captureRows directory guardedWindows
+  let expected acquire release = [preparedRead NormalArchive] ++ map StageComplete acquire
         ++ [Identity "X-M1", PassZero] ++ map snd captures ++ [CloseReply]
-        ++ map StageComplete release
-        ++ [ReadComplete (count ++ " read requests;passes=1;no write sent")]
-      ordered = [event | Just event <- events]
+        ++ map StageComplete release ++ [completedRead NormalArchive]
       discovered = expected ["init", "list", "open", "claim"] ["release", "close", "exit"]
       leased = expected ["borrow-attachment"] []
-      normal = ordered == leased || case acquisition of
-        DiscoveryOrLease -> ordered == discovered
+      normal = events == leased || case acquisition of
+        DiscoveryOrLease -> events == discovered
         LeasedOnly -> False
   unless normal (H.failH "RTB4 journal differs from the ordered single-pass archive")
-  let windows = M.fromList (map fst captures)
-      readWindow address extent = case M.lookup address windows of
-        Just bytes | B.length bytes == extent -> pure bytes
-        _ -> H.failH "RTB4 archive window is outside the guarded plan"
-  pure (readWindow, journal)
+  pure (archivedWindow (map fst captures), journal)
+
+checkIdentity :: Rtb4Image -> ReadWindow -> [Wire.Window] -> IO ()
+checkIdentity (Rtb4Image _ _ boot) readWindow = mapM_ $ \w -> do
+  bytes <- readWindow (Wire.windowAddress w) (Wire.windowLength w)
+  let address = Wire.windowAddress w .&. 0x3fffffff
+      expected = B.take (Wire.windowLength w) (B.drop (fromIntegral address) boot)
+  unless (bytes == expected) (H.failH ("RTB4 identity window differs: " ++ show (Wire.windowRole w)))
 
 decodeRtb4Read :: Rtb4Image -> ReadWindow -> IO (Rtb4.Receipt, Word32)
-decodeRtb4Read (Rtb4Image build nonce boot) readWindow = do
+decodeRtb4Read image@(Rtb4Image build nonce _) readWindow = do
   let capture w = readWindow (Wire.windowAddress w) (Wire.windowLength w)
-  mapM_ (\w -> do
-    bytes <- capture w
-    let address = Wire.windowAddress w .&. 0x3fffffff
-        expected = B.take (Wire.windowLength w) (B.drop (fromIntegral address) boot)
-    unless (bytes == expected) (H.failH ("RTB4 identity window differs: " ++ show (Wire.windowRole w))))
-    Wire.identityWindows
+  checkIdentity image readWindow Wire.identityWindows
   live <- capture Wire.clockWindow
   case Wire.readWindows of
     highWindow : remainder | length remainder == 53 -> do
@@ -249,6 +278,62 @@ guardedNormalReport image directory = do
   ((root, receipt, tick), journal) <- checkedNormal DiscoveryOrLease image directory
   pure (guardedReport root receipt tick
     ["scope" .= ("NormalJournalArchive" :: String), "journal_sha256" .= sha256 journal])
+
+data FreezeEnd = FreezeIncomplete | FreezeUncertain | FreezeComplete
+
+freezeEndName :: FreezeEnd -> String
+freezeEndName FreezeIncomplete = "incomplete"
+freezeEndName FreezeUncertain = "uncertain"
+freezeEndName FreezeComplete = "complete"
+
+guardedFreezeReport :: Rtb4Image -> FilePath -> IO Value
+guardedFreezeReport image directory = do
+  journal <- readJournal directory
+  let (completeRecords, fragment) = C.breakEnd (== '\n') journal
+  events <- parseJournal completeRecords
+  body <- maybe (H.failH "RTB4 archive was not prepared as a freeze read") pure
+    (stripPrefix [preparedRead FreezeArchive] events)
+  let start = [StageComplete "borrow-freeze-attachment", Identity "X-M1", PassZero]
+      (leading, transfer) = span started body
+      (rows, ending) = span ramRead transfer
+      count = length rows
+      planned = length guardedWindows
+      allWindows = count == planned
+  unless (leading `isPrefixOf` start && (null rows || leading == start) && count <= planned)
+    (H.failH "RTB4 freeze journal has an unexpected acquisition or window count")
+  end <- case ending of
+    [] -> pure FreezeIncomplete
+    [Uncertain] -> pure FreezeUncertain
+    [CloseReply] | allWindows -> pure FreezeIncomplete
+    [CloseReply, Uncertain] | allWindows -> pure FreezeUncertain
+    [CloseReply, complete] | allWindows && complete == completedRead FreezeArchive ->
+      pure (if B.null fragment then FreezeComplete else FreezeIncomplete)
+    _ -> H.failH "RTB4 freeze journal has an unexpected ending"
+  captures <- captureRows directory (take count guardedWindows)
+  unless (rows == map snd captures) (H.failH "RTB4 freeze journal differs from the captured window prefix")
+  let readWindow = archivedWindow (map fst captures)
+  telemetry <- if allWindows
+    then do
+      (root, guard, tick) <- decodeGuardedRead image readWindow
+      pure (Just (guardedReport root guard tick []))
+    else do
+      checkIdentity image readWindow (take count Wire.identityWindows)
+      pure Nothing
+  pure (object
+    [ "scope" .= ("FreezeDiagnosticArchive" :: String)
+    , "journal_sha256" .= sha256 journal
+    , "journal_state" .= freezeEndName end
+    , "windows_captured" .= count
+    , "windows_planned" .= planned
+    , "telemetry" .= telemetry
+    ])
+  where
+    started StageComplete{} = True
+    started Identity{} = True
+    started PassZero = True
+    started _ = False
+    ramRead RamRead{} = True
+    ramRead _ = False
 
 newtype JournalDigest = JournalDigest String
 newtype OutgoingDigest = OutgoingDigest String
