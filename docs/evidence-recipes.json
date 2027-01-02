@@ -15900,5 +15900,28 @@
       {"name":"interrupted_late_witness","path":"private-data/scratch/main/runs/20270102T030136Z-rtb4-t1-fence-interrupt/result/verdict.json","pointer":["virtual_disable_slot_completed"],"expected":true},
       {"name":"pending_bulk_in_before_remove","path":"private-data/scratch/main/runs/20270102T030136Z-rtb4-t1-fence-interrupt/result/verdict.json","pointer":["virtual_bulk_in_retry_observed_before_remove"],"expected":true}
     ]
+  },
+  {
+    "id": "E-KD5B-PERIODIC-COLD-MENU-150",
+    "claim": "The staged image with both owned loader starts and the corrected lamp handoff boots from the X-M1 ROM through virtual SD in FujiMod. Both cores record step {{dispatch}} (first dispatch), and the menu route reaches shooting menu {{menu}} and completes. The retired-code observer reports no hit.",
+    "scope": "One cold positive run of FFBOOT {{boot}} with FFSYS {{system}} and a replayed menu input schedule. The dispatch steps are sampled from the linked start page after the route.",
+    "notes": "Does not establish the missing-peer or missing-Task104 fault paths for this image, full application readiness, hardware timing, physical persistence, or Body B release.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/main/kd5-periodic-cold-menu.sh",
+      "private-data/scratch/main/runs/20270102T033412Z-kd5-periodic-cold-menu/result/card-prefix.sha256",
+      "private-data/scratch/main/runs/20270102T033412Z-kd5-periodic-cold-menu/result/inputs.sha256"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/main/runs/20270102T033412Z-kd5-periodic-cold-menu/result/verdict.json","pointer":["firmware_sha256"],"expected":"43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490"},
+      {"name":"boot","path":"private-data/scratch/main/runs/20270102T033412Z-kd5-periodic-cold-menu/result/verdict.json","pointer":["ffboot_sha256"],"expected":"8a6686f5ba63d2c2e760bd7218cb4a3431684b45191afce68a4baaaf2666cebe"},
+      {"name":"system","path":"private-data/scratch/main/runs/20270102T033412Z-kd5-periodic-cold-menu/result/verdict.json","pointer":["ffsys_sha256"],"expected":"c393cd3cabdedb7680a92855539d4a9bc9b7ec18dcb09b9b73ec4e6ad5c6c19e"},
+      {"name":"dispatch","path":"private-data/scratch/main/runs/20270102T033412Z-kd5-periodic-cold-menu/result/verdict.json","pointer":["primary_step"],"expected":12},
+      {"name":"peer_dispatch","path":"private-data/scratch/main/runs/20270102T033412Z-kd5-periodic-cold-menu/result/verdict.json","pointer":["peer_step"],"expected":12},
+      {"name":"complete","path":"private-data/scratch/main/runs/20270102T033412Z-kd5-periodic-cold-menu/result/route.json","pointer":["complete"],"expected":true},
+      {"name":"menu","path":"private-data/scratch/main/runs/20270102T033412Z-kd5-periodic-cold-menu/result/route.json","pointer":["checkpoints","1","menu"],"expected":[1,5,2]},
+      {"name":"retired_armed","path":"private-data/scratch/main/runs/20270102T033412Z-kd5-periodic-cold-menu/result/route.json","pointer":["retired","armed"],"expected":true},
+      {"name":"retired_hit","path":"private-data/scratch/main/runs/20270102T033412Z-kd5-periodic-cold-menu/result/route.json","pointer":["retired","hit"],"expected":null}
+    ]
   }
 ]

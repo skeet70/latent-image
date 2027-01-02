@@ -1255,6 +1255,14 @@ Core 0 waits 10 s for core 1. Then it takes the lamp, after a fault frame core 1
 
 `bazel run //emulation:loader-start-oracle -- a|b PARENT_FFBOOT LOADER_ELF INTERRUPT_ELF OUTPUT_JSON` runs stock's start and ours over a parent whose loader is stock in these extents. `INTERRUPT_ELF` is `//replacement/rtos_irq_control:icb-a` or `:icb-b`. The other core is simulated. It compares every device store in order, the calls of the phases and services, and RAM at the first dispatch, then the single entries, and lists single-word faults no case notices.
 
+<!-- evidence-record E-KD5B-PERIODIC-COLD-MENU-150 -->
+
+E-KD5B-PERIODIC-COLD-MENU-150: The staged image with both owned loader starts and the corrected lamp handoff boots from the X-M1 ROM through virtual SD in FujiMod. Both cores record step 12 (first dispatch), and the menu route reaches shooting menu [1,5,2] and completes. The retired-code observer reports no hit.
+
+Scope: One cold positive run of FFBOOT 8a6686f5ba63d2c2e760bd7218cb4a3431684b45191afce68a4baaaf2666cebe with FFSYS c393cd3cabdedb7680a92855539d4a9bc9b7ec18dcb09b9b73ec4e6ad5c6c19e and a replayed menu input schedule. The dispatch steps are sampled from the linked start page after the route.
+
+<!-- /evidence-record E-KD5B-PERIODIC-COLD-MENU-150 -->
+
 ## The kernel log and the mailbox services
 
 `replacement/loader_services` owns the kernel log of both loaders and loader A's mailbox services, linked over the stock extents they replace (`:loader-a`, `:loader-b`), each entry at its stock address. Of the log it holds the entries stock's images call: twelve in loader A, three in loader B.
