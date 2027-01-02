@@ -38,6 +38,8 @@ The implemented settle check observes the joined receive staying open and the sa
 
 The KD5b cold-SD link replaces both image4 message wrapper bodies. Its receive calls the selected root's `+0xc8` target at `0x72536c` and resumes at `0x725370`; `0x725378` is now a conditional branch and `0x725414` is undefined-instruction padding. Rebinding only the old contract's wrapper entry would miss the joined receive and packet release. The linked send wrapper selects `+0xac` for tasks and `+0xb0` for handlers, then calls at `0x725148`. Both domains' six send slots and receive slot branch into the owned bank. Bind a send-entry observation to the live root targets and the resolved queue object of the joined receive, rather than raw `r0 == 1` or just ring depth. `E-KD5B-QUEUE1-ENTRY-BYTES` establishes instruction identities, not execution during settling.
 
+One detached KD5b cold boot sampled both published roots. Domain A Task1 reached the linked receive call 22 times with tag `0x10001`, timeout `-1` and target `0x4a56c` from slot `+0xc8`; 21 matched returns reached `0x725370` in the same frame. The last completed interval contained a Task3 send entry to the same queue before status zero returned. The final call had no observed return or matching send at the 12 watched slot entries for the remaining 12,137,481 board ticks. The run stopped before the first input and did not sample the settled UI, render or task wait predicates. This binds the live queue boundaries, not first-ready (`E-KD5B-QUEUE1-DETACHED-LIVE`).
+
 ## 4. Owned units after J8
 
 ### J9 image5 initialization
