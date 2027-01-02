@@ -3160,7 +3160,7 @@ main = do
     , "card_original_sha256_before" .= digestText originalShaBefore
     , "card_original_sha256_after" .= digestText originalShaAfter
     , "media_inspection_reports" .= (["media-inspection-before.json", "media-inspection-after.json"] :: [T.Text]) ]
-    ++ [ "second_filter_scenario" .= scenario | Just scenario <- [sessionField "second_filter_scenario"] ]
+    ++ [ field .= observation | field <- ["second_filter_scenario", "second_filter_stock_zero"], Just observation <- [sessionField field] ]
     ++ [ "startup_journal" .= object
         (["planned" .= journalWrites plan, "slot_a_sha256" .= journalSlotASha plan, "slot_b_sha256" .= journalSlotBSha plan] ++
          case journalEvidence of

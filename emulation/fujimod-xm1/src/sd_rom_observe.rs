@@ -1006,9 +1006,9 @@ fn run_plan(
     let machine = &bridge.machine;
     let pcs: Vec<_> = (0..2).map(|core| machine.session.board.read_register(core, Register::Pc).ok()).collect();
     let usb_connected = machine.session.usb_status(&machine.document.usb.0).ok().and_then(|status| status["connected"].as_bool());
-    let report = json!({"schema": 1, "inputs": identities, "vector_tick": progress.vector_tick, "end_tick": machine.session.board.now(),
+    let mut report = json!({"schema": 1, "inputs": identities, "vector_tick": progress.vector_tick, "end_tick": machine.session.board.now(),
         "instructions": machine.instructions(), "reached_end": failure.is_none(), "run_error": failure,
-        "posts": posts, "sites": sites, "watched": watched, "second_filter_scenario": crate::second_filter::receipt(&machine.session)?,
+        "posts": posts, "sites": sites, "watched": watched, "second_filter_scenario": null,
         "face_search": crate::face_search::receipt(&machine.session)?, "image_turns": crate::image_turn::receipt(&machine.session)?,
         "last_photo": plan.last_photo, "card_from_sha256": resumed, "checkpoint": checkpoint,
         "guest_failure": machine.failure, "core_pcs": pcs, "usb_connected": usb_connected, "samples": progress.samples,
@@ -1018,6 +1018,9 @@ fn run_plan(
         "lost_statistics": machine.session.board.inspect_device::<Block18000, _>(statistics, |block| Ok(block.dropped_records().to_vec()))?,
         "interrupts": crate::machine::interrupt_nesting(machine)?,
         "retired": machine.retired.receipt()});
+    if let Some((field, observation)) = crate::second_filter::receipt(&machine.session)? {
+        report[field] = observation;
+    }
     write(&output.join("native-run.json"), &serde_json::to_vec_pretty(&report).map_err(|error| error.to_string())?)?;
     match failure {
         None => Ok(()),

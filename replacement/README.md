@@ -536,6 +536,16 @@ Scope: Emulated X-M1 1.50, not the camera. Staging: plain-overlay-stage writes e
 
 The [opt-in scenario](../emulation/README.md#opt-in-second-filter-save-software-scenario) is for differential save software qualification.
 
+<!-- evidence-record E-SECOND-FILTER-STOCK-ZERO-150 -->
+
+E-SECOND-FILTER-STOCK-ZERO-150: Default FujiMod X-M1 1.50 admits the aligned 32-bit zero store at PC 0x00689490 to 0xfff30010 only when bits [9:8] of modeled 0xfff30000 hold zero. It reports counts by CPU. Other PCs, widths, unaligned accesses, nonzero values, reads and selectors 1, 2 and 3 remain refused. The separate 0x01000001 still START remains refused by default; neither opt-in save scenario changes.
+
+Scope: Synthetic ARM store on the default run document, direct modeled MMIO controls, scenario and receipt regressions. No capture route or stock firmware executes in this check.
+
+<!-- /evidence-record E-SECOND-FILTER-STOCK-ZERO-150 -->
+
+The v1 admission record below describes the earlier default behavior.
+
 <!-- evidence-record E-SECOND-FILTER-SAVE-SCENARIO-ADMISSION-150 -->
 
 E-SECOND-FILTER-SAVE-SCENARIO-ADMISSION-150: The FujiMod opt-in second-filter-save-software-v1 records every aligned 32-bit zero store to 0xfff30010 from guest PC 0x00689490. All 3 focused strict-bus and receipt tests passed. The default configuration refuses even the exact store; the scenario refuses other addresses, widths, values and PCs, and all reads. The public comparator accepted identical nonempty synthetic sequences (exit 0) and rejected one extra write as a capture-path difference (exit 1).

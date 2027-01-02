@@ -2866,7 +2866,9 @@ A fresh checkpoint is created at 302,500,000 preattach instructions under key `d
 
 ###### Opt-in second-filter save software scenario
 
-Set the top-level run-document field `"second_filter_scenario": "second-filter-save-software-v1"` to opt in. Without it, the strict runtime still refuses the store. The scenario admits only a 32-bit aligned write of `0` to `0xfff30010` from guest PC `0x00689490`, with no readback, IRQ, DMA or output data. It adds no other MMIO admissions.
+The default runtime admits an aligned 32-bit write of `0` to `0xfff30010` from guest PC `0x00689490` only when bits `[9:8]` of the modeled control word `0xfff30000` hold selector zero. The `second_filter_stock_zero` result gives the admitted tuple and counts by CPU. The rule supplies no register readback, filter effect, picture or completion. It does not admit the still processor START.
+
+The optional `"second_filter_scenario": "second-filter-save-software-v1"` retains the historical comparison: the exact zero store with no selector check, readback, IRQ, DMA or output data. No other MMIO access is admitted by v1.
 
 On the `s1-s2` route, select `--capture-second-filter-save-observation --windows 1` with the digest-bound run document. The sites include the copied still request, geometry subscriber registration, selected source and geometry stores, and DCF, EXIF and file-machine entries. Before a composed capture, pass `--composed-elf ELF --composed-publications JSON` with the staged DAT to verify the published rows and modal source in the booted guest. The contact sequence and observation budget are unchanged. The bridge's `emulator-session.json` and host `result.json` report `second_filter_scenario`, including the scenario name, scope and all admitted writes in arrival order. `fujimod-xm1-ram-push --compare-second-filter STOCK_RECEIPT OWNED_RECEIPT` requires both roles to exercise the same scenario and issue identical admitted-write sequences. A mismatch is a capture-path difference before save comparison.
 

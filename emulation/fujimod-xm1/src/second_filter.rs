@@ -1,6 +1,4 @@
-//! The opt-in scenarios that let the save software run past the second geometry filter and the still processor (#139).
-//! v1 admits the filter store. v2 also admits stock's two still STARTs, stands a declared picture in for
-//! the colour result and copies the source samples where the RAW result goes.
+//! Selector-zero store admission and opt-in save scenarios (#139). Neither models spatial filtering.
 
 use fujimod_emulator::session::Session;
 use fujimod_emulator_devices::checkpoint::Checkpoint;
@@ -13,8 +11,11 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
 const ADDRESS: u64 = 0xfff3_0010;
+const SELECTOR: u64 = 0xfff3_0000;
+const SELECTOR_MASK: u64 = 3 << 8;
 const PC: u64 = 0x0068_9490;
 const WIDTH: u8 = 4;
+const STOCK_ZERO: &str = "second-filter-stock-zero";
 const V1: &str = "second-filter-save-software-v1";
 const V2: &str = "second-filter-save-software-v2";
 const SCOPE: &str = "Differential qualification of DCF writing, EXIF writers and the save file machine only. Image content and capture timing are scenario-defined. This does not establish second-filter behaviour, valid image output or device acceptance.";
@@ -191,6 +192,8 @@ impl Start {
 
 #[derive(Default, Deserialize, Serialize)]
 struct Record {
+    #[serde(default)]
+    stock_zero_by_cpu: [u64; 2],
     writes: Vec<Write>,
     /// A filter store since the last START.
     filter_set: bool,
@@ -202,12 +205,15 @@ struct Record {
     starts: Vec<Start>,
 }
 
-/// The still processor with the filter word beside it and the declared picture in place of its mode-zero result. Every
-/// other access reaches the model.
-struct DeclaredStill {
+enum StillPolicy {
+    StockZero,
+    DeclaredPicture(OwnedSites),
+}
+
+struct FilterStill {
     model: Box<dyn Device>,
     record: Record,
-    owned: OwnedSites,
+    policy: StillPolicy,
 }
 
 /// Row `y` of the declared picture of START `index`: ramps in `Y0, Y1, Cb, Cr` order, with the luminance moved per START.
@@ -219,16 +225,13 @@ fn picture_row(index: usize, y: usize, row: &mut [u8]) {
     }
 }
 
-impl DeclaredStill {
+impl FilterStill {
     fn refuse(cx: &mut Cx<'_>, address: u64, value: Option<u64>, reason: &str) {
         let access = value.map_or_else(|| "read".to_owned(), |value| format!("store of {value:#x}"));
         cx.unsupported(format!("{V2} refuses the {access} at {address:#x} from CPU{} PC {:#x}: {reason}", cx.cpu, cx.pc));
     }
 
     fn start(&mut self, cx: &mut Cx<'_>, value: u64) {
-        if cx.cpu != 0 || cx.pc != START_PC && !self.owned.starts.contains(&cx.pc) {
-            return Self::refuse(cx, START, Some(value), "not stock's START store and not a declared one");
-        }
         if !self.record.filter_set {
             return Self::refuse(cx, START, Some(value), "no filter store since the last START");
         }
@@ -287,7 +290,14 @@ impl DeclaredStill {
     }
 
     fn valid(&self, record: &Record) -> bool {
-        record.writes.iter().all(|write| write.admitted_with(&self.owned.stores)) && (record.due.is_none() || !record.starts.is_empty())
+        match &self.policy {
+            StillPolicy::StockZero => record.writes.is_empty()
+                && !record.filter_set && record.start_word.is_none() && !record.done
+                && record.due.is_none() && record.starts.is_empty(),
+            StillPolicy::DeclaredPicture(owned) => record.stock_zero_by_cpu == [0, 0]
+                && record.writes.iter().all(|write| write.admitted_with(&owned.stores))
+                && (record.due.is_none() || !record.starts.is_empty()),
+        }
     }
 
     fn decode(&self, state: &Checkpoint) -> Result<Record, String> {
@@ -300,18 +310,26 @@ impl DeclaredStill {
     }
 }
 
-impl Device for DeclaredStill {
-    fn name(&self) -> &'static str { V2 }
+impl Device for FilterStill {
+    fn name(&self) -> &'static str {
+        match &self.policy {
+            StillPolicy::StockZero => STOCK_ZERO,
+            StillPolicy::DeclaredPicture(_) => V2,
+        }
+    }
 
     fn read(&mut self, cx: &mut Cx<'_>, address: u64, width: u8) -> u64 {
         if (ADDRESS..ADDRESS + u64::from(WIDTH)).contains(&address) {
-            Self::refuse(cx, address, None, "the filter word has no known readback");
+            match &self.policy {
+                StillPolicy::StockZero => cx.unmodeled(),
+                StillPolicy::DeclaredPicture(_) => Self::refuse(cx, address, None, "the filter word has no known readback"),
+            }
             return 0;
         }
         let value = self.model.read(cx, address, width);
-        match address {
-            START => self.record.start_word.unwrap_or(value),
-            STATUS => value | u64::from(self.record.done),
+        match (&self.policy, address) {
+            (StillPolicy::DeclaredPicture(_), START) => self.record.start_word.unwrap_or(value),
+            (StillPolicy::DeclaredPicture(_), STATUS) => value | u64::from(self.record.done),
             _ => value,
         }
     }
@@ -319,23 +337,43 @@ impl Device for DeclaredStill {
     fn write(&mut self, cx: &mut Cx<'_>, address: u64, width: u8, value: u64) {
         if (ADDRESS..ADDRESS + u64::from(WIDTH)).contains(&address) {
             let write = Write { cpu: cx.cpu, pc: cx.pc, address, width, value };
-            if !write.admitted_with(&self.owned.stores) {
-                return Self::refuse(cx, address, Some(value), "not stock's zero filter store and not a declared one");
+            match &self.policy {
+                StillPolicy::StockZero => {
+                    if !write.admitted() || self.model.read(cx, SELECTOR, WIDTH) & SELECTOR_MASK != 0 {
+                        return cx.unmodeled();
+                    }
+                    if cx.refusal().is_some() { return; }
+                    let count = &mut self.record.stock_zero_by_cpu[write.cpu];
+                    match count.checked_add(1) {
+                        Some(next) => *count = next,
+                        None => cx.fail("stock second-filter store count overflow"),
+                    }
+                }
+                StillPolicy::DeclaredPicture(owned) => {
+                    if !write.admitted_with(&owned.stores) {
+                        return Self::refuse(cx, address, Some(value), "not stock's zero filter store and not a declared one");
+                    }
+                    self.record.writes.push(write);
+                    self.record.filter_set = true;
+                }
             }
-            self.record.writes.push(write);
-            self.record.filter_set = true;
             return;
         }
-        if (address, width) == (STATUS, 4) && value & 1 != 0 {
-            self.record.done = false;
-        } else if self.record.due.is_some() {
-            return Self::refuse(cx, address, Some(value), "the declared picture is not complete");
-        }
-        if (address, width) == (START, 4) {
-            if value & !RAW_RESULT == START_WORD {
-                return self.start(cx, value);
+        if let StillPolicy::DeclaredPicture(owned) = &self.policy {
+            if (address, width) == (STATUS, 4) && value & 1 != 0 {
+                self.record.done = false;
+            } else if self.record.due.is_some() {
+                return Self::refuse(cx, address, Some(value), "the declared picture is not complete");
             }
-            self.record.start_word = None;
+            if (address, width) == (START, 4) {
+                if value & !RAW_RESULT == START_WORD {
+                    if cx.cpu != 0 || cx.pc != START_PC && !owned.starts.contains(&cx.pc) {
+                        return Self::refuse(cx, START, Some(value), "not stock's START store and not a declared one");
+                    }
+                    return self.start(cx, value);
+                }
+                self.record.start_word = None;
+            }
         }
         self.model.write(cx, address, width, value);
     }
@@ -380,28 +418,36 @@ impl Device for DeclaredStill {
     }
 }
 
-/// Adds the scenario's device to an unopened graph; returns its node name and index.
+/// Returns the receipt node name and index for an unopened graph.
 pub(crate) fn install(
     graph: &mut DeviceGraph, nodes: &BTreeMap<String, usize>, scenario: Option<Scenario>, owned: OwnedSites,
 ) -> Result<Option<(&'static str, usize)>, String> {
     if owned != OwnedSites::default() && scenario != Some(Scenario::SecondFilterSaveSoftwareV2) {
         return Err(format!("only {V2} takes further second-filter addresses"));
     }
-    match scenario {
-        None => Ok(None),
+    let (name, policy) = match scenario {
+        None => (STOCK_ZERO, StillPolicy::StockZero),
         Some(Scenario::SecondFilterSaveSoftwareV1) => {
             let id = graph.register(ADDRESS, WIDTH.into(), Box::<Filter>::default())?;
-            Ok(Some((V1, id)))
+            return Ok(Some((V1, id)));
         }
-        Some(Scenario::SecondFilterSaveSoftwareV2) => {
-            let &id = nodes.get(STILL_NODE).ok_or_else(|| format!("{V2} requires the node {STILL_NODE}"))?;
-            let node = graph.nodes.get_mut(id).ok_or_else(|| format!("{V2}: {STILL_NODE} is outside the graph"))?;
-            node.mappings.push(Mapping { base: ADDRESS, size: WIDTH.into() });
-            let model = std::mem::replace(&mut node.device, Box::<Filter>::default());
-            node.device = Box::new(DeclaredStill { model, record: Record::default(), owned });
-            Ok(Some((V2, id)))
-        }
+        Some(Scenario::SecondFilterSaveSoftwareV2) => (V2, StillPolicy::DeclaredPicture(owned)),
+    };
+    let &id = match nodes.get(STILL_NODE) {
+        Some(id) => id,
+        None if scenario.is_none() => return Ok(None),
+        None => return Err(format!("{V2} requires the node {STILL_NODE}")),
+    };
+    let node = graph.nodes.get_mut(id).ok_or_else(|| format!("{name}: {STILL_NODE} is outside the graph"))?;
+    if scenario.is_none() && !(node.device.name() == "exr2-isp-still-processor"
+        && node.mappings.iter().any(|window| (window.base, window.size) == (SELECTOR, WIDTH.into())))
+    {
+        return Ok(None);
     }
+    node.mappings.push(Mapping { base: ADDRESS, size: WIDTH.into() });
+    let model = std::mem::replace(&mut node.device, Box::<Filter>::default());
+    node.device = Box::new(FilterStill { model, record: Record::default(), policy });
+    Ok(Some((name, id)))
 }
 
 fn report(scenario: Scenario, writes: &[Write], starts: &[Start], owned: &OwnedSites) -> Value {
@@ -413,12 +459,31 @@ fn report(scenario: Scenario, writes: &[Write], starts: &[Start], owned: &OwnedS
     report
 }
 
-pub fn receipt(session: &Session) -> Result<Option<Value>, String> {
+pub fn receipt(session: &Session) -> Result<Option<(&'static str, Value)>, String> {
+    const SCENARIO_FIELD: &str = "second_filter_scenario";
     if let Some(&id) = session.nodes.get(V1) {
-        return session.board.inspect_device::<Filter, _>(id, |filter| Ok(report(Scenario::SecondFilterSaveSoftwareV1, &filter.0, &[], &OwnedSites::default()))).map(Some);
+        return session.board.inspect_device::<Filter, _>(id, |filter|
+            Ok(Some((SCENARIO_FIELD, report(Scenario::SecondFilterSaveSoftwareV1, &filter.0, &[], &OwnedSites::default())))));
     }
-    session.nodes.get(V2).map(|&id| session.board.inspect_device::<DeclaredStill, _>(id, |still|
-        Ok(report(Scenario::SecondFilterSaveSoftwareV2, &still.record.writes, &still.record.starts, &still.owned)))).transpose()
+    if let Some(&id) = session.nodes.get(V2) {
+        return session.board.inspect_device::<FilterStill, _>(id, |still| {
+            let StillPolicy::DeclaredPicture(owned) = &still.policy else {
+                return Err("second-filter scenario node lacks the declared picture policy".into());
+            };
+            Ok(Some((SCENARIO_FIELD, report(Scenario::SecondFilterSaveSoftwareV2, &still.record.writes, &still.record.starts, owned))))
+        });
+    }
+    match session.nodes.get(STOCK_ZERO) {
+        Some(&id) => session.board.inspect_device::<FilterStill, _>(id, |still| {
+            let by_cpu = still.record.stock_zero_by_cpu;
+            let count = by_cpu[0].checked_add(by_cpu[1]).ok_or("stock second-filter store count overflow")?;
+            Ok((count != 0).then(|| ("second_filter_stock_zero", json!({
+                "count": count, "by_cpu": by_cpu,
+                "pc": PC, "address": ADDRESS, "width": WIDTH, "value": 0, "selector": 0,
+            }))))
+        }),
+        None => Ok(None),
+    }
 }
 
 #[derive(Deserialize)]
@@ -495,7 +560,7 @@ mod tests {
     }
 
     #[test]
-    fn default_configuration_refuses_the_exact_store() {
+    fn default_configuration_admits_only_the_stock_zero_store_and_leaves_start_refused() {
         use crate::machine::{RunOutcome, tests::machine_with_code};
         use fujimod_emulator_cpu::{Register, arm};
 
@@ -511,17 +576,57 @@ mod tests {
         ] {
             board.write_register(0, register, value).unwrap();
         }
-        assert_eq!(machine.run(1), RunOutcome::Failed);
-        let state = machine.session.board.state();
-        let access = &state["bus"]["frontier"][0];
-        assert_eq!(access["kind"], "unmodeled-mmio");
-        assert_eq!(access["device"], Value::Null);
-        assert_eq!(access["cpu"], 0);
-        assert_eq!(access["pc"], pc);
-        assert_eq!(access["address"], 0xfff3_0010u64);
-        assert_eq!(access["size"], 4);
-        assert_eq!(access["write"], true);
-        assert_eq!(access["value"], 0);
+        assert_eq!(machine.run(1), RunOutcome::Completed);
+
+        let mut session = machine.session;
+        let id = session.node("still_processor").unwrap();
+        session.board.device_input::<FilterStill, _>(id, |still, cx| {
+            for (site, address, width, value) in [
+                (0x0068_9494, 0xfff3_0010, 4, 0),
+                (pc, 0xfff3_0011, 4, 0),
+                (pc, 0xfff3_0010, 1, 0),
+                (pc, 0xfff3_0010, 2, 0),
+                (pc, 0xfff3_0010, 8, 0),
+                (pc, 0xfff3_0010, 4, 1),
+            ] {
+                (cx.cpu, cx.pc) = (0, site);
+                still.write(cx, address, width, value);
+                assert!(cx.take_refusal().is_some());
+            }
+            still.read(cx, 0xfff3_0010, 4);
+            assert!(cx.take_refusal().is_some());
+
+            for selector in 1..=3 {
+                let control = selector << 8;
+                still.write(cx, 0xfff3_0000, 4, control);
+                assert!(cx.refusal().is_none());
+                still.write(cx, 0xfff3_0010, 4, 0);
+                assert!(cx.take_refusal().is_some());
+                assert_eq!(still.read(cx, 0xfff3_0000, 4), control);
+            }
+
+            still.write(cx, 0xfff3_0000, 4, 0x400);
+            (cx.cpu, cx.pc) = (1, pc);
+            still.write(cx, 0xfff3_0010, 4, 0);
+            assert!(cx.refusal().is_none());
+            assert_eq!(still.read(cx, 0xfff3_0000, 4), 0x400);
+            cx.cpu = 0;
+            still.write(cx, 0xfff3_0000, 4, 0);
+            for (address, value) in [(0xfff4_0038, 0x1320_0cc0), (0xfff4_0048, 0x1380), (0xfff4_0058, 0x0010_0000)] {
+                still.write(cx, address, 4, value);
+                assert!(cx.refusal().is_none());
+            }
+            cx.pc = 0x0067_47dc;
+            still.write(cx, 0xfff4_0004, 4, 0x0100_0001);
+            assert!(cx.take_refusal().is_some());
+            Ok(())
+        }).unwrap();
+        let (field, record) = receipt(&session).unwrap().unwrap();
+        assert_eq!(field, "second_filter_stock_zero");
+        assert_eq!(record, json!({
+            "count": 2, "by_cpu": [1, 1],
+            "pc": pc, "address": 0xfff3_0010u64, "width": 4, "value": 0, "selector": 0,
+        }));
     }
 
     #[test]
@@ -735,12 +840,13 @@ mod tests {
         let update = ValidatedUpdate(vec![0xff; document.update_flash_offset + 2048]);
         let mut session = open(&document, &update, &vec![0; document.boot_rom.bytes]).unwrap();
         let id = session.node("still_processor").unwrap();
-        session.board.device_input::<DeclaredStill, _>(id, |still, cx| {
+        session.board.device_input::<FilterStill, _>(id, |still, cx| {
             (cx.cpu, cx.pc) = (0, 0x0068_9490);
             still.write(cx, 0xfff3_0010, 4, 0);
             cx.refusal().map_or(Ok(()), |error| Err(error.to_owned()))
         }).unwrap();
-        let receipt = receipt(&session).unwrap().unwrap();
+        let (field, receipt) = receipt(&session).unwrap().unwrap();
+        assert_eq!(field, "second_filter_scenario");
         assert_eq!(receipt["scenario"], "second-filter-save-software-v2");
         assert_eq!(receipt["admitted_writes"].as_array().unwrap().len(), 1);
     }

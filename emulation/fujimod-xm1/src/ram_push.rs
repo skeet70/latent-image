@@ -2361,8 +2361,8 @@ impl Server {
             "boundary": {"instructions": self.bridge.machine.instructions(), "failure": self.bridge.machine.failure},
             "retired": self.bridge.machine.retired.receipt(),
         });
-        if let Some(scenario) = fujimod_xm1::second_filter::receipt(&self.bridge.machine.session)? {
-            receipt["second_filter_scenario"] = scenario;
+        if let Some((field, observation)) = fujimod_xm1::second_filter::receipt(&self.bridge.machine.session)? {
+            receipt[field] = observation;
         }
         Ok(receipt)
     }

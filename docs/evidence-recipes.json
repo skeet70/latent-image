@@ -7234,6 +7234,22 @@
     ]
   },
   {
+    "id": "E-SECOND-FILTER-STOCK-ZERO-150",
+    "claim": "Default FujiMod X-M1 1.50 admits the aligned 32-bit zero store at PC 0x00689490 to 0xfff30010 only when bits [9:8] of modeled 0xfff30000 hold zero. It reports counts by CPU. Other PCs, widths, unaligned accesses, nonzero values, reads and selectors 1, 2 and 3 remain refused. The separate 0x01000001 still START remains refused by default; neither opt-in save scenario changes.",
+    "scope": "Synthetic ARM store on the default run document, direct modeled MMIO controls, scenario and receipt regressions. No capture route or stock firmware executes in this check.",
+    "notes": "Store admission does not establish a filter effect, bypass, latching, sensor timing or a capture or save result.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/main/runs/20270102T084916Z-second-filter-default-tests/result/tests.txt",
+      "private-data/scratch/main/runs/20270102T085115Z-second-filter-bridge-tests/result/tests.txt"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/main/runs/20270102T085158Z-second-filter-admission-verdict/result/verdict.json","pointer":["firmware_sha256"],"expected":null},
+      {"name":"native_tests","path":"private-data/scratch/main/runs/20270102T085158Z-second-filter-admission-verdict/result/verdict.json","pointer":["native_tests"],"expected":41},
+      {"name":"bridge_tests","path":"private-data/scratch/main/runs/20270102T085158Z-second-filter-admission-verdict/result/verdict.json","pointer":["bridge_tests"],"expected":3}
+    ]
+  },
+  {
     "id": "E-SECOND-FILTER-SAVE-SCENARIO-ADMISSION-150",
     "claim": "The FujiMod opt-in second-filter-save-software-v1 records every aligned 32-bit zero store to 0xfff30010 from guest PC 0x00689490. All {{tests_passed}} focused strict-bus and receipt tests passed. The default configuration refuses even the exact store; the scenario refuses other addresses, widths, values and PCs, and all reads. The public comparator accepted identical nonempty synthetic sequences (exit {{equal_pair_exit}}) and rejected one extra write as a capture-path difference (exit {{extra_write_exit}}).",
     "scope": "Host-only default-board, strict-bus and synthetic receipt controls on the readback bridge SHA-256 {{bridge_sha256}}. The default run document is opened without any stock guest code; a single synthetic store tests its real MMIO mapping. Stock and owned must issue the same admitted-write sequence. Image content and capture timing are scenario-defined.",
