@@ -562,6 +562,14 @@ Scope: One cold stock s1-s2 route through the media observer and emulator slot, 
 
 <!-- /evidence-record E-SECOND-FILTER-SAVE-SCENARIO-STOCK-150 -->
 
+<!-- evidence-record E-SECOND-FILTER-V2-STOCK-SAVE-150 -->
+
+E-SECOND-FILTER-V2-STOCK-SAVE-150: On stock X-M1 1.50 under second-filter-save-software-v2, the declared still result lets the ordinary shutter sequence reach the still completion callback, DCF pair writer, EXIF header and storage open. The modeled card accepts 204 writes and its DCIM walk finds one new 787494-byte JPEG with SOI and EOI. The input card image stays unchanged. The guest has no strict stop; the diagnostic exits 3 at its admitted gate.
+
+Scope: One cold, lens-absent s1-s2 contact sequence on SourceBit0 and the v2 scenario. The bridge supplies the declared color result and modeled completion. The collector retains 7728 details without drops or pending records, but reports incomplete context.
+
+<!-- /evidence-record E-SECOND-FILTER-V2-STOCK-SAVE-150 -->
+
 <!-- evidence-record E-XM1-STILL-MODE-ZERO-CONTRACT-150 -->
 
 E-XM1-STILL-MODE-ZERO-CONTRACT-150: Stock and linked X-M1 1.50 capture call the 240-byte geometry request copy with the same source and destination, successfully register subscriber 0x00da2630 through descriptor 54 on IRQ61, and issue 1 identical admitted filter write. The sampled request bytes match. For the mode zero row 0x00da52c0, both sample the same nonzero request+0xc8 word at runtime 0x014ce0dc plus 0xe8 before it supplies control bit 24. The 7 sampled raster writes match in order: programmed RAW 4952x3288, pitch word 5120, and color 4896x3264, pitch word 4992. Both refuse START word 0x01000001, before completion or any SD write command. Stock's subscriber reads and writes back status 0xfff40084 and dispatches the copied callback. The archived linked strict-filter request's callback sends event 16 to the task waiting on mask 48.
