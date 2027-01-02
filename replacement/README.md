@@ -1912,9 +1912,9 @@ Scope: Exact FFBOOT 538be635f245919c5f4db6e315124f69a07d8765027fcc544d06bee89ab6
 
 <!-- evidence-record E-BIG45-OGC-KVM-XHCI-BOOT -->
 
-E-BIG45-OGC-KVM-XHCI-BOOT: Under virtual xHCI in an isolated KVM guest, a kernel probe claimed one newly attached, already-active synthetic FTDI interface without a usbfs device-number open. The independent QEMU backend received exactly the fixed 11-byte request and supplied the 10-byte reply read by the guest. A second independent nonzero read returned EALREADY and the backend received no further payload.
+E-BIG45-OGC-KVM-XHCI-BOOT: Under virtual xHCI in an isolated KVM guest, a kernel probe claimed one newly attached, already-active synthetic FTDI interface without a usbfs device-number open. In the normal case the backend received one fixed 11-byte request and supplied the 10-byte reply read by the guest. A second read after reopening returned EALREADY. With virtual removal requested after the fixed OUT and no reply supplied, both the first read and a later read after reopening returned ENODEV. The guest USB leaf disappeared and the backend received no second request.
 
-Scope: Packaged OGC kernel 7.3.9-ogc1.1.fc45.x86_64 and the exact test module 4fcfd2f6aadbbe87f9cd9f3debf5d41b791b8b08c90147e62606292577e69844; one QEMU-only 0403:6001 RTB4-T1-SYNTH-A attachment. The module compares cached USB descriptors, takes an active-only PM reference and claims the interface before issuing its closed bulk pair. The VM has no host USB passthrough or network. This is a healthy single-attachment exchange, not a camera-protocol read.
+Scope: Packaged OGC kernel 7.3.9-ogc1.1.fc45.x86_64 and the exact test module 4fcfd2f6aadbbe87f9cd9f3debf5d41b791b8b08c90147e62606292577e69844; one QEMU-only 0403:6001 RTB4-T1-SYNTH-A attachment per run. The module compares cached USB descriptors, takes an active-only PM reference and claims the interface before issuing its closed bulk pair. Neither run uses host USB passthrough, networking or the camera protocol.
 
 <!-- /evidence-record E-BIG45-OGC-KVM-XHCI-BOOT -->
 
