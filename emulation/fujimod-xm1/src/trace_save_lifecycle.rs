@@ -55,7 +55,13 @@ impl CaptureScope {
                 if address == save_entry)
     }
 
-    fn observes(self, address: Guest) -> bool {
+    fn owned_instruction(self, address: Guest) -> bool {
+        matches!(self, Self::SaveLifecycle { program: LifecycleProgram::Owned {
+            image: [start, end], ..
+        } } if address.0 % 4 == 0 && (start.0..end.0).contains(&address.0))
+    }
+
+    fn observes_frame(self, address: Guest) -> bool {
         matches!(address.0,
             0x00e88d88 | 0x00e88e18 | 0x00e80e10 | 0x00e80e3c | 0x00e80e44 |
             0x00e80e78 | 0x00e80e7c | 0x00e80e84 | 0x00e80ea0 | 0x00e81a24 |
@@ -265,10 +271,13 @@ pub(super) fn event(
     let views = DiagnosticViews { memory, core, tcm: Some(tcm) };
     let mut ram = CaptureRam::default();
     globals(&mut ram, session, &views);
-    if !scope.observes(address) {
+    let observe_frame = scope.observes_frame(address);
+    if observe_frame || scope.owned_instruction(address) {
+        ram.view(session, &views, address, 4);
+    }
+    if !observe_frame {
         return Ok((ram, context));
     }
-    ram.view(session, &views, address, 4);
     if matches!(address.0, 0x011d5600 | 0x011d5688) {
         let storage = ram.word(ROOT).map(Guest).and_then(FrameRegion::from_root)
             .and_then(|region| region.descriptor(Guest(registers[1])));

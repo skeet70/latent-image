@@ -606,9 +606,9 @@ Scope: Offline adjudication of paired FujiMod capture archives. The DEV1 image h
 
 <!-- evidence-record E-SAVE-LIFECYCLE-V2-CALL-RETURN-150 -->
 
-E-SAVE-LIFECYCLE-V2-CALL-RETURN-150: On the opt-in v2 still route, the retained and RAM-linked Rust save facades enter direct storage for bank 1 and task 18. Both reach the registered completion with input 0, return 1 with output status 0, and reach stock release return. Each writes the same 787494-byte DSCF3096.JPG and leaves the existing JPEG unchanged. The modeled card deltas match across all 1548 changed sectors.
+E-SAVE-LIFECYCLE-V2-CALL-RETURN-150: On the opt-in v2 still route, the retained and RAM-linked Rust save facades enter direct storage for bank 1 and task 18. Both reach the registered completion with input 0. The save callers observe return 1 with output status 0 and reach stock release return. Each writes the same 787494-byte DSCF3096.JPG and leaves the existing JPEG unchanged. The modeled card deltas match across all 1548 changed sectors. A separate owned-only trace observes committed status 0 and the tail branch to signal task 18 with mask 16.
 
-Scope: Matched emulator boots of the RC0 prefix image with one shutter sequence and one bounded post-press window. Armed-site coverage is complete in both roles. Independent FAT extraction and FFmpeg decode use each modeled card at the same instruction boundary as its terminal lifecycle snapshot. The linked facade and callback entries match the installed package.
+Scope: Matched emulator boots of the RC0 prefix image with one shutter sequence and one bounded post-press window. Armed-site coverage is complete in both roles. Independent FAT extraction and FFmpeg decode use each modeled card at the same instruction boundary as its terminal lifecycle snapshot. The separate owned run uses the same capture route and reads the live A32 words at 0x00a885ac and 0x00a885c4, with no retained-event RAM or context gap.
 
 <!-- /evidence-record E-SAVE-LIFECYCLE-V2-CALL-RETURN-150 -->
 
