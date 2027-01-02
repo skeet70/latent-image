@@ -12,6 +12,8 @@ private-data/analysis/x-m1-1.50/decode/loader-d0000.bin
 private-data/analysis/x-m1-1.50/lz/id4-0061c400.bin
 private-data/analysis/x-m1-1.50/lz/id5-00bf1a00.bin
 # Worked-example evidence generation inputs (docs/evidence-recipes.json).
+private-data/scratch/main/inputs/rtb4-sd-lifecycle-3379844680
+private-data/scratch/main/inputs/rtb4-sd-dry-332321358
 private-data/scratch/SaclacEngine/inputs/stage8/candidate.DAT
 private-data/scratch/SaclacEngine/inputs/stage8/image5.bin
 private-data/scratch/SaclacEngine/runs/20261113T030943Z-saclac8-suite/result

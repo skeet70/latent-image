@@ -258,6 +258,64 @@ stageSdLifecycle observerPath symbolsPath bootPath sysPath outPath = do
     , "observer_sha256" .= observerHash, "abort_seen_uncached" .= (latch + 0x40000000)
     ])
 
+stageSdDry :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageSdDry probePath symbolsPath bootPath sysPath outPath = do
+  let outDir = dropTrailingPathSeparator (normalise outPath)
+      parentPin = "bed9b45748e73b48191e2c63d9d1e0546207150fd5cdd03e21fae3395841752e"
+      base = 0x00acf844
+      state = 0x00acffa0
+      limit = 0x00acffc0
+      extent = fromIntegral (limit - base)
+      hooks =
+        [ (0x6fa70c, 0xebffe87f, G.call, "read")
+        , (0x6fa248, 0xebffe8e1, G.call, "write")
+        , (0x6f4b24, 0xe24bd020, G.jump, "read_exit")
+        , (0x6f4908, 0xe24bd020, G.jump, "write_exit")
+        , (0x71fb60, 0xeb0ebf26, G.call, "abort")
+        , (0x6fae5c, 0xea0f526f, G.jump, "clear")
+        , (0x712224, 0x1a000000, G.jump, "attach")
+        , (0x71fa68, 0xebff8478, G.call, "mount")
+        , (0x71ff08, 0xea000003, G.jump, "handoff")
+        ]
+  requireFresh outDir
+  parent <- H.readRegular 0x2000000 bootPath
+  sys <- H.readRegular 4096 sysPath
+  H.ensure (sha parent == parentPin && sha sys == sysDigest) "SD dry probe requires the exact lifecycle observer pair"
+  probe <- H.readRegular extent probePath
+  names <- H.readRegular 0x10000 symbolsPath >>= checked . F.parseSymbols
+  slot <- checked (F.lookupSymbol names "XM1_RTB4_SD_DRY")
+  let prior = G.sliceOf parent base limit
+  H.ensure (B.length probe == extent && B.all (== 0) prior &&
+    F.symbolAddress slot == state && F.symbolSize slot == 12 &&
+    B.all (== 0) (B.drop (fromIntegral (state - base)) probe)) "SD dry probe exceeds its reservation"
+  branches <- forM hooks $ \(site, old, transfer, name) -> do
+    symbol <- checked (F.lookupSymbol names ("xm1_rtb4_dry_" ++ name))
+    let pc = F.symbolAddress symbol
+        size = F.symbolSize symbol
+    H.ensure (pc >= base && pc < state && pc `mod` 4 == 0 && size >= 4 && size `mod` 4 == 0 && size <= state - pc &&
+      G.wordAt probe (pc - base) /= 0) ("SD dry probe hook leaves its code: " ++ name)
+    wordEdit . G.Change site old <$> checked (transfer site pc)
+  let header = Layout.imageBase + 12
+      oldBuild = G.wordAt parent (header + 4)
+      endNonce = challengeAddress + fromIntegral challengeBytes
+  nonce <- withBinaryFile "/dev/urandom" ReadMode (`B.hGet` challengeBytes)
+  let body = G.sliceOf parent bodyStart base <> probe <> G.sliceOf parent limit challengeAddress <> nonce <>
+        G.sliceOf parent endNonce bankEnd
+      build = R.crc32 (U.putWord32 oldBuild <> body)
+  H.ensure (G.wordAt parent header == R.crc32 (G.sliceOf parent bodyStart bankEnd) && build /= oldBuild &&
+    B.length nonce == challengeBytes && B.any (/= 0) nonce && nonce /= G.sliceOf parent challengeAddress endNonce)
+    "SD dry probe does not bind a distinct valid bank"
+  boot <- composeEdits parent
+    ( Edit header (G.sliceOf parent header (header + 8)) (U.putWord32 (R.crc32 body) <> U.putWord32 build)
+    : Edit base prior probe
+    : Edit challengeAddress (G.sliceOf parent challengeAddress endNonce) nonce
+    : branches)
+  publish outDir boot sys (object
+    [ "card_use" .= ("emulator-only" :: String), "parent_ffboot_sha256" .= parentPin
+    , "ffboot_sha256" .= sha boot, "ffsys_sha256" .= sysDigest, "build_id" .= build
+    , "sd_dry_sha256" .= sha probe, "sd_dry_state_uncached" .= (state + 0x40000000)
+    ])
+
 requireFresh :: FilePath -> IO ()
 requireFresh path = do
   occupied <- doesPathExist path
@@ -276,4 +334,5 @@ main :: IO ()
 main = H.callerArguments 5 >>= \args -> case args of
   [guard, symbols, boot, sys, outDir] -> stage guard symbols boot sys outDir
   ["--observe-sd-lifecycle", observer, symbols, boot, sys, outDir] -> stageSdLifecycle observer symbols boot sys outDir
-  _ -> H.failH "usage: stage-rtb4-guard [--observe-sd-lifecycle] LINKED_BIN LINKED_SYMBOLS PARENT_FFBOOT PARENT_FFSYS OUTDIR"
+  ["--probe-sd-admission", probe, symbols, boot, sys, outDir] -> stageSdDry probe symbols boot sys outDir
+  _ -> H.failH "usage: stage-rtb4-guard [--observe-sd-lifecycle | --probe-sd-admission] LINKED_BIN LINKED_SYMBOLS PARENT_FFBOOT PARENT_FFSYS OUTDIR"

@@ -421,6 +421,21 @@ xm1_rust_elf(
     extra_ldflags = ["-Wl,--gc-sections"],
 )
 
+xm1_rust_staticlib(
+    name = "rtb4-sd-dry-rust",
+    testonly = True,
+    src = "rtb4_sd_dry.rs",
+)
+
+xm1_rust_elf(
+    name = "rtb4-sd-dry",
+    testonly = True,
+    rust_staticlib = ":rtb4-sd-dry-rust",
+    link_script = "rtb4-sd-dry.ld",
+    link_includes = ["//replacement/fixed_image:fixed-memory.ld"],
+    extra_ldflags = ["-Wl,--gc-sections"],
+)
+
 haskell_binary(
     name = "stage-rtb4-guard",
     testonly = True,
@@ -468,6 +483,22 @@ haskell_binary(
     testonly = True,
     srcs = ["Rtb4SdLifecycleCases.hs"],
     main_file = "Rtb4SdLifecycleCases.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":nand-guards",
+        "//emulation:native-observation",
+        "//emulation:owned-case",
+        "//host:base",
+        "//host:bytestring",
+        "//host:host-support",
+    ],
+)
+
+haskell_binary(
+    name = "rtb4-sd-dry-cases",
+    testonly = True,
+    srcs = ["Rtb4SdDryCases.hs"],
+    main_file = "Rtb4SdDryCases.hs",
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = [
         ":nand-guards",

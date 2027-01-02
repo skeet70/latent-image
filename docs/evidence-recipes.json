@@ -15980,6 +15980,34 @@
     ]
   },
   {
+    "id": "E-RTB4-SD-DRY-ADMISSION-150",
+    "claim": "The emulator-only dry probe tracks the covered stock SD read and write calls to their producer-local exits. The stable cold boot completed the fresh Task28 mount and published its one RAM-only marker at board tick {{mark_tick}}. It returned {{windows}} USB windows and accepted {{sd_writes}} SD writes. Two instruction-stepped controls changed the phase after the marker's LDREX. An ordinary read reached the stock entry with its original argument frame, and initialized clear completed its stock RAM clear. In both controls STREX failed and no marker was stored. The uncontested control marked before a later clear, although its final phase also read as spent.",
+    "scope": "Exact FFBOOT {{boot}}, with dry probe {{probe}} on the guarded SD observer. The cold run watches the phase line through detached Finish. The separate controls step both modeled cores with the marker initially claimed, use the actual emitted read and clear hooks, and stop the read before stock setup. The isolated native cases also test a seeded active producer, a failed mount, and refusal to rearm after invalidation.",
+    "notes": "This qualifies the RAM-only marker and the tested schedules. It does not cover every command, reset, power, IRQ or DMA producer, prove device quiescence at a function return, or establish serialization of a real launch or physical exclusive-monitor behavior. The held Body B candidate and #240 are unchanged.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/main/inputs/rtb4-sd-dry-races.rs",
+      "private-data/scratch/main/runs/20270102T065916Z-rtb4-sd-dry-native/result/cases.txt",
+      "private-data/scratch/main/runs/20270102T070035Z-rtb4-sd-dry-cold/result/media.json",
+      "private-data/scratch/main/runs/20270102T070035Z-rtb4-sd-dry-cold/result/session.json",
+      "private-data/scratch/main/runs/20270102T070147Z-rtb4-sd-dry-races/result/races.txt"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/main/runs/20270101T174920Z-rtb4-cold-evidence-packet/result/vector.json","pointer":["inputs","dat"],"expected":"43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490"},
+      {"name":"boot","path":"private-data/scratch/main/runs/20270102T065916Z-rtb4-sd-dry-native/result/staged.json","pointer":["ffboot_sha256"],"expected":"4df5c318301899ecf231174d6ae88447191efaf3ea0417db0b8473ad119a231a"},
+      {"name":"probe","path":"private-data/scratch/main/runs/20270102T065916Z-rtb4-sd-dry-native/result/staged.json","pointer":["sd_dry_sha256"],"expected":"7b03def8a4db7f2fef8802f731c6fd9ed60a4001ac6b77df02f4b2554f9c0f3f"},
+      {"name":"cold_boot","path":"private-data/scratch/main/runs/20270102T070035Z-rtb4-sd-dry-cold/result/verdict.json","pointer":["ffboot"],"expected":"4df5c318301899ecf231174d6ae88447191efaf3ea0417db0b8473ad119a231a"},
+      {"name":"mark_tick","path":"private-data/scratch/main/runs/20270102T070035Z-rtb4-sd-dry-cold/result/verdict.json","pointer":["mark_tick"],"expected":21496703},
+      {"name":"windows","path":"private-data/scratch/main/runs/20270102T070035Z-rtb4-sd-dry-cold/result/verdict.json","pointer":["windows"],"expected":71},
+      {"name":"sd_writes","path":"private-data/scratch/main/runs/20270102T070035Z-rtb4-sd-dry-cold/result/verdict.json","pointer":["accepted_sd_writes"],"expected":0},
+      {"name":"race_boot","path":"private-data/scratch/main/runs/20270102T070147Z-rtb4-sd-dry-races/result/verdict.json","pointer":["ffboot"],"expected":"4df5c318301899ecf231174d6ae88447191efaf3ea0417db0b8473ad119a231a"},
+      {"name":"read_strex","path":"private-data/scratch/main/runs/20270102T070147Z-rtb4-sd-dry-races/result/verdict.json","pointer":["read_strex"],"expected":1},
+      {"name":"clear_strex","path":"private-data/scratch/main/runs/20270102T070147Z-rtb4-sd-dry-races/result/verdict.json","pointer":["clear_strex"],"expected":1},
+      {"name":"early_markers","path":"private-data/scratch/main/runs/20270102T070147Z-rtb4-sd-dry-races/result/verdict.json","pointer":["early_marker_count"],"expected":0},
+      {"name":"uncontested_markers","path":"private-data/scratch/main/runs/20270102T070147Z-rtb4-sd-dry-races/result/verdict.json","pointer":["uncontested_marker_count"],"expected":1}
+    ]
+  },
+  {
     "id": "E-RTB4-GUARDED-FIXED-BANK-150",
     "claim": "The fixed physical watch accounts for every write in the guarded RTB4 reservation from the loaded vector through detached Finish. All writers ran on core 0 in Task104 supervisor context at depth zero: {{root_writes}} Root receipt stores and {{lane_writes}} guard lane stores through the high alias, plus {{stack_writes}} stores to the switched guard stack through the low alias. There were {{after_lane}} Root stores after the last guard lane publication and {{after_root}} bank stores after the final Root publication. Replaying the writes against the actual vector bytes reconstructed all {{bank_bytes}} Finish bytes. All {{bank_reads}} bank windows in the ordered {{reads}}-window USB archive matched Finish.",
     "scope": "One exact guarded FFBOOT {{boot}} cold no-key run in pinned FujiMod. The fixed watch covers physical [0xaca400,0xad1880), including the {{tail_ticks}}-tick tail with USB detached. No core-1, IRQ-context, or other bank writer was observed in this run. The guarded digest is admitted for this full range through Finish, not for receipt-only or early-end observation.",

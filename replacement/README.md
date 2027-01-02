@@ -1924,6 +1924,14 @@ Scope: Emulator-only FFBOOT bed9b45748e73b48191e2c63d9d1e0546207150fd5cdd03e21fa
 
 <!-- /evidence-record E-RTB4-GUARDED-BOOT-STICKY-ABORT-150 -->
 
+<!-- evidence-record E-RTB4-SD-DRY-ADMISSION-150 -->
+
+E-RTB4-SD-DRY-ADMISSION-150: The emulator-only dry probe tracks the covered stock SD read and write calls to their producer-local exits. The stable cold boot completed the fresh Task28 mount and published its one RAM-only marker at board tick 21496703. It returned 71 USB windows and accepted 0 SD writes. Two instruction-stepped controls changed the phase after the marker's LDREX. An ordinary read reached the stock entry with its original argument frame, and initialized clear completed its stock RAM clear. In both controls STREX failed and no marker was stored. The uncontested control marked before a later clear, although its final phase also read as spent.
+
+Scope: Exact FFBOOT 4df5c318301899ecf231174d6ae88447191efaf3ea0417db0b8473ad119a231a, with dry probe 7b03def8a4db7f2fef8802f731c6fd9ed60a4001ac6b77df02f4b2554f9c0f3f on the guarded SD observer. The cold run watches the phase line through detached Finish. The separate controls step both modeled cores with the marker initially claimed, use the actual emitted read and clear hooks, and stop the read before stock setup. The isolated native cases also test a seeded active producer, a failed mount, and refusal to rearm after invalidation.
+
+<!-- /evidence-record E-RTB4-SD-DRY-ADMISSION-150 -->
+
 <!-- evidence-record E-XM1-ROOT-RTB4-TIER1-GUARDED-READ-150 -->
 
 E-XM1-ROOT-RTB4-TIER1-GUARDED-READ-150: The guarded RTB4 image cold-boots without keys in FujiMod. One modeled USB attachment carries 71 ordered endpoint reads. The Root decoder accepts 120 intents and 119 results ending at CleanupIntent. The separate guard receipt accepts 3 exact backup admissions on core 0; core 1 has generation 0. At detached Finish the model has 0 NAND mutation operations and 0 accepted SD writes, with both media unchanged. A separate byte comparison on the guarded child confirms the parent's heap ceiling and startup clear instructions, Root program and initial Root record are unchanged; the new guard lanes and stacks start zero inside the parent's unused extent.
