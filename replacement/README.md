@@ -1331,6 +1331,14 @@ Scope: Offline adjudication of exact FujiMod archives. The assembled link includ
 
 <!-- /evidence-record E-FOURTH-COMPOSITION-ROM-CONTROLS-150 -->
 
+<!-- evidence-record E-FACE1-RESUMED-LIVE-VIEW-150 -->
+
+E-FACE1-RESUMED-LIVE-VIEW-150: FACE1 FFBOOT af7cd872c4872b9d8ad417ce438dbbf31b7907d6a392384d74ef201a3e3ec4e3 restores the pre-PLAY live-view frame after MENU, Q and playback. Its two live-view counters advance together, [[203,203],[223,223],[243,243]], while all 113 stock USB reads return. A separate playback session on the same image matches archived stock decoded output and displayed PNG, with its card unchanged.
+
+Scope: Offline adjudication of exact FujiMod runs. The resumed-live run stops at tick 2076909192 with an unsupported statistics completion overrun; it is not a clean run to its scripted endpoint.
+
+<!-- /evidence-record E-FACE1-RESUMED-LIVE-VIEW-150 -->
+
 ## The kernel log and the mailbox services
 
 `replacement/loader_services` owns the kernel log of both loaders and loader A's mailbox services, linked over the stock extents they replace (`:loader-a`, `:loader-b`), each entry at its stock address. Of the log it holds the entries stock's images call: twelve in loader A, three in loader B.

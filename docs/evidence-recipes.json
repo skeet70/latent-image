@@ -16121,6 +16121,24 @@
     ]
   },
   {
+    "id": "E-FACE1-RESUMED-LIVE-VIEW-150",
+    "claim": "FACE1 FFBOOT {{face1}} restores the pre-PLAY live-view frame after MENU, Q and playback. Its two live-view counters advance together, {{live_counters}}, while all {{stock_usb_reads}} stock USB reads return. A separate playback session on the same image matches archived stock decoded output and displayed PNG, with its card unchanged.",
+    "scope": "Offline adjudication of exact FujiMod runs. The resumed-live run stops at tick {{end_tick}} with an unsupported statistics completion overrun; it is not a clean run to its scripted endpoint.",
+    "notes": "This is not a color or moving-image comparison, a physical attachment or terminal witness, or qualification of UI1 settings, erase, or the separate USB1 image.",
+    "camera_state_change": "none",
+    "artifacts": ["private-data/scratch/main/inputs/face1-archived-route.sh"],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/main/runs/20270102T124826Z-face1-archived-route/result/verdict.json","pointer":["firmware"]},
+      {"name":"face1","path":"private-data/scratch/main/runs/20270102T124826Z-face1-archived-route/result/verdict.json","pointer":["face1"]},
+      {"name":"stock_usb_reads","path":"private-data/scratch/main/runs/20270102T124826Z-face1-archived-route/result/verdict.json","pointer":["stock_usb_reads"],"expected":113},
+      {"name":"live_counters","path":"private-data/scratch/main/runs/20270102T124826Z-face1-archived-route/result/verdict.json","pointer":["live_counters"]},
+      {"name":"end_tick","path":"private-data/scratch/main/runs/20270102T124826Z-face1-archived-route/result/verdict.json","pointer":["end_tick"]},
+      {"name":"clean_end","path":"private-data/scratch/main/runs/20270102T124826Z-face1-archived-route/result/verdict.json","pointer":["clean_end"],"expected":false},
+      {"name":"playback_match","path":"private-data/scratch/main/runs/20270102T124826Z-face1-archived-route/result/verdict.json","pointer":["decoded_playback_on_distinct_session"],"expected":true},
+      {"name":"playback_card_unchanged","path":"private-data/scratch/main/runs/20270102T124826Z-face1-archived-route/result/verdict.json","pointer":["playback_card_unchanged"],"expected":true}
+    ]
+  },
+  {
     "id": "E-RTB4-GUARDED-TASK28-FRESH-ORDER-150",
     "claim": "In the guarded RTB4 boot, Root's cleanup intent precedes the stock cleanup call and Task28's first volume-attach dispatch. The reached initializer changes the device-0 descriptor at {{volume_address}} from 0 to 1 at board tick {{mount_tick}} and returns {{mount_result}} to the fresh-attach worker. Task28 returns from the full handler to its dispatch loop at tick {{dispatch_return}}. A different request completes before the second attach. The mounting run accepted {{sd_writes}} SD writes.",
     "scope": "Two cold FujiMod observations of exact FFBOOT {{boot}}, with matched Task28 call/return context on core 0 and the handler-specific return at 0x71ff08. The earlier readback identifies Root's intent-only cleanup row. The later trace shows the initializer's state publication and matched return, not just the outer worker's unconditional zero.",
