@@ -2,7 +2,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 module Main (main) where
 
-import Control.Concurrent (forkFinally, newEmptyMVar, putMVar, readMVar, takeMVar, throwTo)
+import Control.Concurrent (forkFinally, newEmptyMVar, putMVar, readMVar, takeMVar, throwTo, tryPutMVar)
 import Control.Exception (AsyncException(ThreadKilled), IOException, bracket, finally, fromException, throwIO, try)
 import Control.Monad ((>=>), forM_, unless, void, when)
 import qualified Data.Aeson as J
@@ -16,6 +16,7 @@ import Data.Word (Word8, Word64)
 import FujiAF.BodyBStockArchive (acceptStockCapture, acceptStockRestoration, acceptedPrecheckDigest, acceptedStockPre, precheckDigest)
 import qualified FujiAF.Broker as P
 import FujiAF.ReadRam (ramCaptureName)
+import qualified FujiAF.Rtb4CutGuard as Cut
 import qualified FujiAF.Rtb4PacketAuthority as A
 import qualified FujiAF.Rtb4ReadStage as R
 import FujiAF.StoredGate (openReplyTail)
@@ -529,11 +530,66 @@ stageControls root stockPlan manifest receipt stockPath hash guardedFixture arch
       forM_ names $ \name -> copyFile (path </> "ram" </> name) (changed </> "ram" </> name)
       pure changed
 
+cutControls :: FilePath -> IO ()
+cutControls root = do
+  exercise "cut-before-request" 1 $ \clock authority grant epoch window -> do
+    observing <- newEmptyMVar
+    blocked <- newEmptyMVar
+    revoked <- newEmptyMVar
+    release <- newEmptyMVar
+    let owner = Cut.CutOwner (putMVar observing () >> readMVar blocked)
+          (putMVar revoked () >> readMVar release)
+    (Cut.withCutGuard (readIORef clock) window owner grant epoch $ \guard -> do
+      await "observer has started" (takeMVar observing)
+      writeIORef clock (Cut.BootTime 10)
+      await "first-request expiry starts revocation" (takeMVar revoked)
+      await "cut must not wait for observation or revocation" (Cut.awaitCut guard)
+        >>= check "first request expired at the boundary" . (== Cut.FirstRequestExpired)
+      Cut.awaitFirstRequest guard >>= check "no submission was observed" . (== Cut.CutBeforeSubmission)
+      A.stopPacket authority) `finally` putMVar release ()
+  exercise "cut-hard-deadline" 2 $ \clock _ grant epoch window -> do
+    current <- newIORef (Cut.ControllerRead (A.AttachmentEpoch 1) Cut.Sealed)
+    oldSample <- newEmptyMVar
+    revoked <- newEmptyMVar
+    let sample = do
+          value <- readIORef current
+          void (tryPutMVar oldSample ())
+          pure value
+        owner = Cut.CutOwner sample (putMVar revoked ())
+    Cut.withCutGuard (readIORef clock) window owner grant epoch $ \guard -> do
+      await "observer sampled the previous epoch seal" (takeMVar oldSample)
+      writeIORef current (Cut.ControllerRead epoch Cut.Submitted)
+      await "current epoch first request" (Cut.awaitFirstRequest guard)
+        >>= check "previous seal is not the new stage's cut" . (== Cut.ReadSubmitted)
+      writeIORef clock (Cut.BootTime 20)
+      await "hard stop after first request" (Cut.awaitCut guard)
+        >>= check "hard limit applies with an unfinished read" . (== Cut.PowerDeadlineExpired)
+      await "hard stop revokes the controller" (takeMVar revoked)
+  exercise "cut-sealed-then-stopped" 1 $ \clock authority grant epoch window -> do
+    revoked <- newEmptyMVar
+    let owner = Cut.CutOwner (pure (Cut.ControllerRead epoch Cut.Sealed)) (putMVar revoked ())
+    Cut.withCutGuard (readIORef clock) window owner grant epoch $ \guard -> do
+      await "healthy seal without waiting for the reader" (Cut.awaitCut guard)
+        >>= check "seal requests a normal cut" . (== Cut.ExchangeSealed)
+      Cut.awaitFirstRequest guard >>= check "seal implies an on-time submission" . (== Cut.ReadSubmitted)
+      A.stopPacket authority
+      await "packet stop still revokes a sealed lease" (takeMVar revoked)
+  where
+    await label action = timeout 2000000 action >>= maybe (fail label) pure
+    exercise label epoch action = do
+      window <- maybe (fail "invalid test window") pure (Cut.cutWindow (Cut.BootTime 10) (Cut.BootTime 20))
+      clock <- newIORef (Cut.BootTime 0)
+      reviewed <- packet label
+      slot (root </> label) $ \fd -> withPacket reviewed fd (const (pure Nothing)) $ \authority -> do
+        grant <- A.claimNextStage authority >>= right
+        action clock authority grant (A.AttachmentEpoch epoch) window
+
 main :: IO ()
 main = do
   tmp <- lookupEnv "TEST_TMPDIR" >>= maybe getTemporaryDirectory pure
   bracket (mkdtemp (tmp </> "rtb4-packet-authority-")) removeDirectoryRecursive $ \root -> do
     spendControls root
+    cutControls root
     getArgs >>= \case
       [] -> pure ()
       ["--stock-precheck", plan, manifest, receipt, digest, path, guardPlan, staged, boot, sys, ram, post] ->

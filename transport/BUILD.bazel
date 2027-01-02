@@ -320,6 +320,19 @@ haskell_library(
     ],
 )
 
+haskell_library(
+    name = "rtb4-cut-guard",
+    srcs = ["FujiAF/Rtb4CutGuard.hs"],
+    ghcopts = _GHCOPTS,
+    src_strip_prefix = ".",
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":big45-stock-core",
+        ":rtb4-packet-authority",
+        "//host:base",
+    ],
+)
+
 haskell_test(
     name = "rtb4-packet-authority-tests",
     srcs = ["Rtb4PacketAuthorityTest.hs"],
@@ -328,6 +341,7 @@ haskell_test(
     deps = [
         ":body-b-stock-archive-core",
         ":camera-core",
+        ":rtb4-cut-guard",
         ":rtb4-packet-authority",
         ":rtb4-stage-reader",
         "//broker:core",
