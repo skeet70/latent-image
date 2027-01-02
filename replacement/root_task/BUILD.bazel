@@ -377,6 +377,7 @@ haskell_binary(
         "//host:aeson",
         "//host:base",
         "//host:bytestring",
+        "//host:containers",
         "//host:filepath",
         "//host:host-support",
         "//host:update-container",

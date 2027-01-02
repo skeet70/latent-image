@@ -1,7 +1,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 module Replacement.RootTask.Rtb4GuardReceipt
   ( Core(..), Chunk(..), Window(..), WindowRole(..), Samples, Receipt
-  , Refusal(..), Slot(..), Admission(..), readWindows, samplesFromReads, decode, receiptValue
+  , Refusal(..), Slot(..), Admission(..), readWindows, samplesFromReads, decode, normalBoot, receiptValue
   ) where
 
 import Control.Monad (foldM, unless, when, zipWithM_)
@@ -183,6 +183,15 @@ checkLane initial (Lane core _ records) = foldM checkRecord initial records
               | admission `elem` seen -> Left (DuplicateApproval admission)
               | otherwise -> Right (admission : seen)
       NandExtent _ _ -> Right seen
+
+normalBoot :: Receipt -> Bool
+normalBoot (Receipt (Lane Core0 _ records) (Lane Core1 0 [])) =
+  traverse approval records == Just [RootPostWrite, MaskedWrite6a5b34, MaskedWrite69d0c0]
+  where
+    approval Record { disposition = Forwarded, arguments = BackupArguments tuple, callerLR = lr } =
+      backupAdmission tuple lr
+    approval _ = Nothing
+normalBoot _ = False
 
 receiptValue :: Receipt -> Value
 receiptValue (Receipt lane0 lane1) = object

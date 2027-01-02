@@ -1,7 +1,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 module Replacement.RootTask.Rtb4Receipt
   ( Receipt(..), Row(..), Outcome(..), Stop(..), Refusal(..), Window(..), WindowRole(..)
-  , receiptBytes, initialReceipt, readWindows, readPlanValue, decode, receiptValue
+  , receiptBytes, initialReceipt, readWindows, readPlanValue, decode, normalCleanup, receiptValue
   ) where
 
 import Control.Monad (unless)
@@ -185,6 +185,13 @@ validStop finalStop published completed parsed
   where
     isRefusedInit row = site row `elem` [Site 12, Site 13] && isRefused row
     isRefused row = case outcome row of RawR0 raw -> raw /= 0; _ -> False
+
+normalCleanup :: Receipt -> Bool
+normalCleanup receipt = stop receipt == CleanupIntent
+  && intents receipt == 120 && results receipt == 119
+  && case [ (raw, token) | Row { outcome = Registration raw token } <- rows receipt ] of
+    [(0, token)] -> token >= 30001 && token <= 39999
+    _ -> False
 
 receiptValue :: Receipt -> Value
 receiptValue receipt = object

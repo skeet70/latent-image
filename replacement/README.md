@@ -1908,6 +1908,8 @@ Scope: Exact FFBOOT 538be635f245919c5f4db6e315124f69a07d8765027fcc544d06bee89ab6
 
 <!-- /evidence-record E-XM1-ROOT-RTB4-TIER1-GUARDED-READ-150 -->
 
+`root-telemetry-check rtb4-guard-normal STAGED_JSON FFBOOT FFSYS READ_ARCHIVE_DIR` checks the one-pass `journal.v1` against the 71 planned windows and the digests of the captured payloads in `ram/`. A normal result requires Root's `CleanupIntent` with successful in-range registration, the three ordered core-0 guard admissions, and a pristine core 1. It checks an offline archive, not physical attachment identity. `rtb4-guard` still decodes captured RAM without classifying it as the normal route.
+
 <!-- evidence-record E-XM1-WHOLE-ROOT-TASK1-NATIVE-SD-150 -->
 
 E-XM1-WHOLE-ROOT-TASK1-NATIVE-SD-150: On the guarded whole-Root SD lineage, the owned Task1 startup and event loop plus its owned pump match the retained Task1 on the configured native SD shooting-to-MENU route. Initialization matches, 407 observed Task1 edges agree by semantic label, the normal queue receive remains blocked over a 1000000-instruction sample, and the MENU/OK press and release each pass through the expected queue, pump and return. Each image receives 18 new graphics acknowledgments and renders the same shooting menu.

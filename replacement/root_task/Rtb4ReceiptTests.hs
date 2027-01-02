@@ -120,6 +120,17 @@ main = do
           intents receipt == 120 && results receipt == 119 && stop receipt == CleanupIntent
         _ -> False
       _ -> False) "normal cleanup intent retains both stock marker handbacks"
+  let registration = rowWords 118 True
+      registrationStatus value = reseal (replace 7 value registration)
+      registrationToken value = reseal (replace 8 value registration)
+      normal = either (const False) normalCleanup
+  assert (normal (parse 120 119 4 [])) "cleanup intent with successful registration is normal"
+  assert (normal (parse 120 119 4 [(118, registrationToken 39999)])) "last stock token is valid"
+  assert (not (normal (parse 120 120 5 []))) "cleanup return remains diagnostic"
+  assert (not (normal (parse 120 119 4 [(118, registrationStatus 0xfffffffb)])))
+    "a stock token without successful registration is not a normal receipt"
+  assert (not (normal (parse 120 119 4 [(118, registrationToken 40000)])))
+    "a token outside the stock range is not a normal receipt"
   let oldOp = reseal (replace 0 0x01020303 initial)
       kind4 = reseal (replace 11 0x40000000 (replace 8 0x40802024 initial))
       kind5 = reseal (replace 11 0x50000000 (replace 10 0 initial))

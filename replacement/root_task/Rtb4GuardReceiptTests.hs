@@ -93,6 +93,11 @@ main = do
     (report 30 (map requestRow [0 .. 6] ++ [refusedRow 7] ++ map requestRow [8 .. 13] ++ [maskARow 14])
       4 [rootRow 0, maskBRow 1])
     (snapshot (replicate 7 request ++ [refusedBackup] ++ replicate 6 request ++ [maskA]) [root, maskB])
+  let normal = either (const False) normalBoot . parsed
+  assert "normal guard receipt has three ordered core-0 admissions" (normal (snapshot [root, maskA, maskB] []))
+  assert "reordered admissions are diagnostic only" (not (normal (snapshot [root, maskB, maskA] [])))
+  assert "nonempty core 1 is diagnostic only" (not (normal (snapshot [root, maskA] [maskB])))
+  assert "unexpected refusals are diagnostic only" (not (normal (snapshot [root, maskA, maskB, request] [])))
   let changed index offset value = replaceAt index (putWordAt offset value (valid !! index)) valid
       generation0 n = replaceAt 0 (wordsLE [n]) (replaceAt 8 (wordsLE [n]) (changed 2 0 n))
       otherBackup row = snapshot [request, root] [maskB, maskA, row]
