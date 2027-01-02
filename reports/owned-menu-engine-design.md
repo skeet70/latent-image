@@ -109,6 +109,10 @@ The adapter hooks the engine wrapper `0xbf95c8`, reached by all four stage consu
 - Tree on the route: the installed package republishes the shooting root's values and labels with two appended rows, so the guest archive's tree is the decoded tables composed with the package's own generated arrays, and those rows' children, the package's nodes, are not owned push targets. `apply` and the checker refuse an event whose open node's tree rows differ from the block's total before any call.
 - The archive is built without jump tables (`-C llvm-args=-min-jump-table-entries=4096`), which the allowlist check needs in order to follow the engine's branches. The flag applies to the whole bank crate, so in the owned role the modal75 dispatcher and all other bank Rust code are compiled differently from the stock role's bank.
 
+### Composed bank's private stack
+
+The [composed adapter](https://github.com/skeet70/latent-image/blob/4ce3572e2f931957643f4b94686aafc981e2ef27/replacement/menu_engine/adapter/entry.S#L23-L60) stores the entering LR in `rb_menu_engine_stack_state+8` before checking the busy word. The busy path halts without restoring that slot. If another entrant is refused while the original owner is active and the owner later finishes, its epilogue reloads the refused entrant's LR. An atomic busy test alone cannot protect that word. The winner must acquire ownership before publishing either saved register, and the refusal must use the entrant's own LR without writing the active frame. The older guest pairs observed task 1 and do not exclude other contexts ([#183](https://github.com/skeet70/latent-image/issues/183), `E-COMPOSED-MENU-STACK-REFUSAL-LR-150`).
+
 ## Verification
 
 - Host decode and mirror round trip: decoding each case's before and after blocks and the block at each of its service calls, and mirroring it back, gives the same 0x430 bytes.
