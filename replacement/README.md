@@ -1908,6 +1908,14 @@ Scope: The source bytes agree across the earlier powered attached and detached F
 
 <!-- /evidence-record E-XM1-ROOT-RTB4-SD-RECEIPT-FIXTURE-150 -->
 
+<!-- evidence-record E-RTB4-GUARDED-TASK28-FRESH-ORDER-150 -->
+
+E-RTB4-GUARDED-TASK28-FRESH-ORDER-150: On the guarded RTB4 boot, the linked Root cleanup intent publication precedes the observed Task104 call of stock cleanup. The first Task28 volume-attach request then enters the retained fresh-attach worker; it returns raw 0 at board tick 21496161, before the second attach request. All selected records are core-0 task context, earlier than the modeled USB attach gate can open.
+
+Scope: Offline join of linked bytes with observations from the existing cold boot of exact FFBOOT 538be635f245919c5f4db6e315124f69a07d8765027fcc544d06bee89ab6f4e0. The final readback decodes the linked intent-only cleanup row. The stock worker return is matched to the caller's return address and stack pointer.
+
+<!-- /evidence-record E-RTB4-GUARDED-TASK28-FRESH-ORDER-150 -->
+
 <!-- evidence-record E-XM1-ROOT-RTB4-TIER1-GUARDED-READ-150 -->
 
 E-XM1-ROOT-RTB4-TIER1-GUARDED-READ-150: The guarded RTB4 image cold-boots without keys in FujiMod. One modeled USB attachment carries 71 ordered endpoint reads. The Root decoder accepts 120 intents and 119 results ending at CleanupIntent. The separate guard receipt accepts 3 exact backup admissions on core 0; core 1 has generation 0. At detached Finish the model has 0 NAND mutation operations and 0 accepted SD writes, with both media unchanged. A separate byte comparison on the guarded child confirms the parent's heap ceiling and startup clear instructions, Root program and initial Root record are unchanged; the new guard lanes and stacks start zero inside the parent's unused extent.
