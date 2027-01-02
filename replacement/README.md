@@ -2058,9 +2058,9 @@ Scope: QEMU 11.1.0 virtual xHCI, packaged OGC kernel 7.3.9-ogc1.1.fc45.x86_64 an
 
 <!-- evidence-record E-BIG45-XHCI-CLOSED-INGRESS-GUEST -->
 
-E-BIG45-XHCI-CLOSED-INGRESS-GUEST: The reserved controller recorded a virtual USB2 mouse arriving without reset, slot allocation, address or a Linux child. One arm admitted it at 480 Mb/s with one Enable Slot and 2 initialization resets; all 9 control data TRBs pointed at the same nonzero DMA address. A sealed attachment remained pending until unplug, then reported retirement with a successful Disable Slot matched to the original command TRB and slot, as on the unreserved control. Unsealed unplug reported a fault instead. Both reserved routes refused rearm and recorded a replacement arriving without enumeration.
+E-BIG45-XHCI-CLOSED-INGRESS-GUEST: The reserved virtual USB2 port stayed unenumerated until armed, then admitted one child at 480 Mb/s with one Enable Slot and 2 resets. All 9 control data TRBs used one nonzero DMA address. Once the child existed, usbfs open was refused and no HID interface driver bound; both worked on the unreserved control. Sealed unplug reported retirement after a successful Disable Slot matched the original command TRB and slot. Unsealed unplug reported a fault. On both reserved routes a replacement arrived without enumeration and rearms failed.
 
-Scope: OGC Linux 9a22016bbd6a94abde3a533427b51b1c18833ebb with the selected-controller reservation, one-use initialization, coherent transfer arena and explicit seal patch. QEMU 11.1.2 with KVM, one virtual PCI xHCI controller and USB2 root port. QMP presented synthetic devices after guest readiness. No host USB passthrough.
+Scope: OGC Linux 9a22016bbd6a94abde3a533427b51b1c18833ebb with the selected-controller reservation, one-use initialization, coherent transfer arena, generic client exclusion and explicit seal patch. QEMU 11.1.2 with KVM, one virtual PCI xHCI controller and USB2 root port. QMP presented synthetic mice after guest readiness. No host USB passthrough.
 
 <!-- /evidence-record E-BIG45-XHCI-CLOSED-INGRESS-GUEST -->
 

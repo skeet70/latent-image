@@ -16051,28 +16051,29 @@
   },
   {
     "id": "E-BIG45-XHCI-CLOSED-INGRESS-GUEST",
-    "claim": "The reserved controller recorded a virtual USB2 mouse arriving without reset, slot allocation, address or a Linux child. One arm admitted it at {{speed}} Mb/s with one Enable Slot and {{resets}} initialization resets; all {{control_data_stages}} control data TRBs pointed at the same nonzero DMA address. A sealed attachment remained pending until unplug, then reported retirement with a successful Disable Slot matched to the original command TRB and slot, as on the unreserved control. Unsealed unplug reported a fault instead. Both reserved routes refused rearm and recorded a replacement arriving without enumeration.",
-    "scope": "OGC Linux 9a22016bbd6a94abde3a533427b51b1c18833ebb with the selected-controller reservation, one-use initialization, coherent transfer arena and explicit seal patch. QEMU 11.1.2 with KVM, one virtual PCI xHCI controller and USB2 root port. QMP presented synthetic devices after guest readiness. No host USB passthrough.",
-    "notes": "Seal was exercised after enumeration, not after a leased bulk read. A clean virtual retirement does not grant the next epoch. Pending or uncertain DMA, pre-kernel activity, physical ingress and controller retirement are not qualified.",
+    "claim": "The reserved virtual USB2 port stayed unenumerated until armed, then admitted one child at {{speed}} Mb/s with one Enable Slot and {{resets}} resets. All {{control_data_stages}} control data TRBs used one nonzero DMA address. Once the child existed, usbfs open was refused and no HID interface driver bound; both worked on the unreserved control. Sealed unplug reported retirement after a successful Disable Slot matched the original command TRB and slot. Unsealed unplug reported a fault. On both reserved routes a replacement arrived without enumeration and rearms failed.",
+    "scope": "OGC Linux 9a22016bbd6a94abde3a533427b51b1c18833ebb with the selected-controller reservation, one-use initialization, coherent transfer arena, generic client exclusion and explicit seal patch. QEMU 11.1.2 with KVM, one virtual PCI xHCI controller and USB2 root port. QMP presented synthetic mice after guest readiness. No host USB passthrough.",
+    "notes": "The coherent span covered enumeration. Seal and clean retirement followed without a leased bulk read. Clean virtual retirement does not grant another epoch. Pending or uncertain DMA, pre-kernel activity, physical ingress and controller retirement are not qualified.",
     "camera_state_change": "none",
     "artifacts": [
-      "private-data/scratch/main/inputs/rtb4-ogc-retirement-owner.patch",
-      "private-data/scratch/main/inputs/rtb4-ogc-one-use.config",
-      "private-data/scratch/main/inputs/rtb4-ogc-retirement-smoke.sh",
-      "private-data/scratch/main/runs/20270102T151744Z-rtb4-ogc-retirement-smoke/result/baseline.xhci",
-      "private-data/scratch/main/runs/20270102T151744Z-rtb4-ogc-retirement-smoke/result/reserved.xhci",
-      "private-data/scratch/main/runs/20270102T151744Z-rtb4-ogc-retirement-smoke/result/reserved.serial",
-      "private-data/scratch/main/runs/20270102T151744Z-rtb4-ogc-retirement-smoke/result/sealed.xhci",
-      "private-data/scratch/main/runs/20270102T151744Z-rtb4-ogc-retirement-smoke/result/sealed.serial"
+      "private-data/scratch/main/inputs/rtb4-ogc-exclusive-owner.patch",
+      "private-data/scratch/main/inputs/rtb4-ogc-exclusive.config",
+      "private-data/scratch/main/inputs/rtb4-ogc-exclusive-smoke.sh",
+      "private-data/scratch/main/runs/20270102T152344Z-rtb4-ogc-exclusive-smoke/result/baseline.xhci",
+      "private-data/scratch/main/runs/20270102T152344Z-rtb4-ogc-exclusive-smoke/result/baseline.serial",
+      "private-data/scratch/main/runs/20270102T152344Z-rtb4-ogc-exclusive-smoke/result/reserved.xhci",
+      "private-data/scratch/main/runs/20270102T152344Z-rtb4-ogc-exclusive-smoke/result/reserved.serial",
+      "private-data/scratch/main/runs/20270102T152344Z-rtb4-ogc-exclusive-smoke/result/sealed.xhci",
+      "private-data/scratch/main/runs/20270102T152344Z-rtb4-ogc-exclusive-smoke/result/sealed.serial"
     ],
     "facts": [
-      {"name":"firmware_sha256","path":"private-data/scratch/main/runs/20270102T151744Z-rtb4-ogc-retirement-smoke/result/verdict.json","pointer":["firmware_sha256"],"expected":null},
-      {"name":"baseline","path":"private-data/scratch/main/runs/20270102T151744Z-rtb4-ogc-retirement-smoke/result/verdict.json","pointer":["baseline"],"expected":{"attached":true,"child":true,"detached":true,"original_slot":1,"matched_disable_slot":true}},
-      {"name":"reserved","path":"private-data/scratch/main/runs/20270102T151744Z-rtb4-ogc-retirement-smoke/result/verdict.json","pointer":["reserved"],"expected":{"present_before_arm":true,"reset_before_arm":false,"enable_slots":1,"resets":2,"enumerated_at_mbps":480,"coherent_data_stage_count":9,"active_rearm_refused":true,"unexpected_detach":"fault","replacement_present":true,"replacement_enumeration":false}},
-      {"name":"sealed","path":"private-data/scratch/main/runs/20270102T151744Z-rtb4-ogc-retirement-smoke/result/verdict.json","pointer":["sealed"],"expected":{"before_detach":"pending","after_detach":"retired","original_slot":1,"matched_disable_slot":true,"replacement_present":true,"replacement_enumeration":false}},
-      {"name":"speed","path":"private-data/scratch/main/runs/20270102T151744Z-rtb4-ogc-retirement-smoke/result/verdict.json","pointer":["reserved","enumerated_at_mbps"]},
-      {"name":"resets","path":"private-data/scratch/main/runs/20270102T151744Z-rtb4-ogc-retirement-smoke/result/verdict.json","pointer":["reserved","resets"]},
-      {"name":"control_data_stages","path":"private-data/scratch/main/runs/20270102T151744Z-rtb4-ogc-retirement-smoke/result/verdict.json","pointer":["reserved","coherent_data_stage_count"]}
+      {"name":"firmware_sha256","path":"private-data/scratch/main/runs/20270102T152344Z-rtb4-ogc-exclusive-smoke/result/verdict.json","pointer":["firmware_sha256"],"expected":null},
+      {"name":"baseline","path":"private-data/scratch/main/runs/20270102T152344Z-rtb4-ogc-exclusive-smoke/result/verdict.json","pointer":["baseline"],"expected":{"attached":true,"child":true,"detached":true,"original_slot":1,"matched_disable_slot":true,"usbfs_open":true,"ordinary_driver_bound":true}},
+      {"name":"reserved","path":"private-data/scratch/main/runs/20270102T152344Z-rtb4-ogc-exclusive-smoke/result/verdict.json","pointer":["reserved"],"expected":{"present_before_arm":true,"reset_before_arm":false,"enable_slots":1,"resets":2,"enumerated_at_mbps":480,"coherent_data_stage_count":9,"active_rearm_refused":true,"usbfs_open":false,"ordinary_driver_bound":false,"unexpected_detach":"fault","replacement_present":true,"replacement_enumeration":false}},
+      {"name":"sealed","path":"private-data/scratch/main/runs/20270102T152344Z-rtb4-ogc-exclusive-smoke/result/verdict.json","pointer":["sealed"],"expected":{"before_detach":"pending","after_detach":"retired","original_slot":1,"matched_disable_slot":true,"replacement_present":true,"replacement_enumeration":false}},
+      {"name":"speed","path":"private-data/scratch/main/runs/20270102T152344Z-rtb4-ogc-exclusive-smoke/result/verdict.json","pointer":["reserved","enumerated_at_mbps"]},
+      {"name":"resets","path":"private-data/scratch/main/runs/20270102T152344Z-rtb4-ogc-exclusive-smoke/result/verdict.json","pointer":["reserved","resets"]},
+      {"name":"control_data_stages","path":"private-data/scratch/main/runs/20270102T152344Z-rtb4-ogc-exclusive-smoke/result/verdict.json","pointer":["reserved","coherent_data_stage_count"]}
     ]
   },
   {
