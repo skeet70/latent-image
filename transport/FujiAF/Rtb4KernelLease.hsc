@@ -1,12 +1,12 @@
 {-# LANGUAGE CApiFFI #-}
-module FujiAF.Rtb4KernelLease (acquireKernelStageLease) where
+module FujiAF.Rtb4KernelLease (acquireKernelStageLease, runKernelBenchRead, withArchiveRoot) where
 
 #include <sys/ioctl.h>
 #include "rtb4-xhci-uapi.h"
 
 import Control.Concurrent.MVar (modifyMVar, newMVar, withMVar)
-import Control.Exception (finally, mask_, onException)
-import Control.Monad (unless, when)
+import Control.Exception (bracket, finally, mask_, onException)
+import Control.Monad (unless, void, when)
 import Data.Bits ((.&.))
 import Data.List (partition)
 import Data.Word (Word8, Word16, Word32)
@@ -20,12 +20,15 @@ import Foreign.Storable (peekByteOff, pokeByteOff)
 import qualified FujiAF.Broker as P
 import FujiAF.Rtb4PacketAuthority (AttachmentEpoch(..), StageGrant, grantedStage, stageStopRequested)
 import FujiAF.Rtb4ReadStage
-  ( EndLease(..), IdleDecision, IdleWindow, LeaseControl(..), LeaseEnd(..), LeaseRefusal(..)
-  , SoftwareDrain(..), StageLease, TransferMillis(..), issueStageLease )
-import FujiAF.Transport (Descriptors(..), supportedProfile)
-import System.Posix.Files (fileOwner, getFdStatus, isCharacterDevice)
-import System.Posix.IO (OpenMode(ReadWrite), closeFd, defaultFileFlags, openFd, OpenFileFlags(..))
+  ( EndLease(..), GuardedPlan, IdleDecision, IdleWindow, LeaseControl(..), LeaseEnd(..), LeaseRefusal(..)
+  , SoftwareDrain(..), StageLease, TransferMillis(..), issueStageLease, runRtb4BenchPass )
+import FujiAF.Transport (Descriptors(..), realClock, supportedProfile)
+import System.FilePath ((</>), isAbsolute)
+import System.Posix.Directory (createDirectory)
+import System.Posix.Files (fileMode, fileOwner, getFdStatus, isCharacterDevice, isDirectory)
+import System.Posix.IO (OpenMode(ReadOnly, ReadWrite), closeFd, defaultFileFlags, openFd, OpenFileFlags(..))
 import System.Posix.Types (Fd(..))
+import System.Posix.User (getEffectiveUserID)
 
 foreign import capi safe "sys/ioctl.h ioctl" ioctl :: CInt -> CULong -> Ptr () -> IO CInt
 
@@ -35,13 +38,19 @@ ownerIoctl label (Fd fd) operation buffer = fromIntegral <$> throwErrnoIfMinus1 
 data Endpoint = Endpoint
   { address :: !Int, attributes :: !Int, packetBytes :: !Int, interval :: !Int }
 
-readProfile :: AttachmentEpoch -> Fd -> IO (Maybe Descriptors)
-readProfile expected fd = allocaBytesAligned #{size struct xhci_rtb4_profile} #{alignment struct xhci_rtb4_profile} $ \profile -> do
+data PeerKind = CameraPeer | BenchPeer
+
+peerCode :: PeerKind -> Word8
+peerCode CameraPeer = #{const XHCI_RTB4_CAMERA_PEER}
+peerCode BenchPeer = #{const XHCI_RTB4_BENCH_PEER}
+
+readProfile :: PeerKind -> AttachmentEpoch -> Fd -> IO (Maybe Descriptors)
+readProfile peer expected fd = allocaBytesAligned #{size struct xhci_rtb4_profile} #{alignment struct xhci_rtb4_profile} $ \profile -> do
   result <- ownerIoctl "RTB4 attachment profile" fd #{const XHCI_RTB4_PROFILE} profile
   unless (result == 0) (P.reject "RTB4 profile returned an unexpected length")
   epoch <- AttachmentEpoch <$> #{peek struct xhci_rtb4_profile, epoch} profile
   peerKind <- #{peek struct xhci_rtb4_profile, peer_kind} profile :: IO Word8
-  if epoch == expected && peerKind == #{const XHCI_RTB4_CAMERA_PEER}
+  if epoch == expected && peerKind == peerCode peer
     then Just <$> parseProfile profile
     else pure Nothing
 
@@ -112,22 +121,35 @@ exchange fd descriptor transfer (TransferMillis deadline) = do
     reply <- case shape of Input _ -> peekArray actual bytes; _ -> pure []
     pure (actual, reply)
 
-acquireKernelStageLease :: StageGrant -> AttachmentEpoch -> (IdleWindow -> IO IdleDecision)
-  -> IO (Either LeaseRefusal StageLease)
-acquireKernelStageLease grant expected idle = mask_ $ do
-  requireGrant
+openKernelPeer :: PeerKind -> AttachmentEpoch -> IO (Maybe (Fd, Descriptors))
+openKernelPeer peer expected = mask_ $ do
   fd <- openFd "/dev/rtb4-owner" ReadWrite defaultFileFlags { cloexec = True, nofollow = True }
   admitted <- check fd `onException` closeFd fd
   case admitted of
-    Nothing -> closeFd fd >> pure (Left NoAdmittedAttachment)
-    Just descriptor -> Right <$> provide fd descriptor `onException` closeFd fd
+    Nothing -> closeFd fd >> pure Nothing
+    Just descriptor -> pure (Just (fd, descriptor))
   where
-    requireGrant = stageStopRequested grant >>= \stopped -> when stopped (P.reject "RTB4 packet stopped")
     check fd = do
       status <- getFdStatus fd
       unless (isCharacterDevice status && fileOwner status == 0)
         (P.reject "RTB4 owner is not a trusted device node")
-      readProfile expected fd
+      readProfile peer expected fd
+
+sealKernelPeer :: Fd -> IO ()
+sealKernelPeer lease = do
+  result <- ownerIoctl "RTB4 owner seal" lease #{const XHCI_RTB4_SEAL} nullPtr
+  unless (result == 0) (P.reject "RTB4 owner returned an unexpected seal result")
+
+acquireKernelStageLease :: StageGrant -> AttachmentEpoch -> (IdleWindow -> IO IdleDecision)
+  -> IO (Either LeaseRefusal StageLease)
+acquireKernelStageLease grant expected idle = mask_ $ do
+  requireGrant
+  admitted <- openKernelPeer CameraPeer expected
+  case admitted of
+    Nothing -> pure (Left NoAdmittedAttachment)
+    Just (fd, descriptor) -> Right <$> provide fd descriptor `onException` closeFd fd
+  where
+    requireGrant = stageStopRequested grant >>= \stopped -> when stopped (P.reject "RTB4 packet stopped")
     provide fd descriptor = do
       requireGrant
       held <- newMVar (Just fd)
@@ -142,10 +164,28 @@ acquireKernelStageLease grant expected idle = mask_ $ do
             current <- modifyMVar held (\value -> pure (Nothing, value))
             case (reason, current) of
               (ReadComplete, Just lease) -> do
-                (do result <- ownerIoctl "RTB4 owner seal" lease #{const XHCI_RTB4_SEAL} nullPtr
-                    unless (result == 0) (P.reject "RTB4 owner returned an unexpected seal result"))
-                  `finally` closeFd lease
+                sealKernelPeer lease `finally` closeFd lease
                 pure (LeaseEnded SoftwareDrained)
               (_, Just lease) -> closeFd lease >> pure (LeaseEnded SoftwareDrainUncertain)
               (_, Nothing) -> pure (LeaseEnded SoftwareDrainUncertain)
       issueStageLease (grantedStage grant) descriptor (LeaseControl idle submit end)
+
+runKernelBenchRead :: GuardedPlan -> FilePath -> IO ()
+runKernelBenchRead plan root = withArchiveRoot root $ \archive -> do
+  let directory = archive </> "bench"
+  createDirectory directory 0o700
+  bracket acquire (closeFd . fst) $ \(fd, descriptor) -> do
+    void (runRtb4BenchPass plan realClock descriptor (\transfer ms -> exchange fd descriptor transfer (TransferMillis ms)) directory)
+    sealKernelPeer fd
+  where
+    acquire = openKernelPeer BenchPeer (AttachmentEpoch 1) >>= maybe (P.reject "no admitted RTB4 bench peer at epoch 1") pure
+
+withArchiveRoot :: FilePath -> (FilePath -> IO a) -> IO a
+withArchiveRoot root action = do
+  unless (isAbsolute root) (P.reject "RTB4 archive directory must be absolute")
+  bracket (openFd root ReadOnly defaultFileFlags { directory = True, cloexec = True, nofollow = True }) closeFd $ \fd -> do
+    status <- getFdStatus fd
+    owner <- getEffectiveUserID
+    unless (isDirectory status && fileOwner status == owner && fileMode status .&. 0o077 == 0)
+      (P.reject "RTB4 archive directory is not protected")
+    action ("/proc/self/fd/" ++ show fd)

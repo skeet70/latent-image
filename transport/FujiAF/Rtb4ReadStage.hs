@@ -4,7 +4,7 @@ module FujiAF.Rtb4ReadStage
   , StageOwner(..), StageLease, LeaseControl(..), issueStageLease, fenceLease, abortUnusedLease, TransferMillis(..), EndLease(..)
   , IdleWindow(..), IdleDecision(..), FreezeSkip(..), StageStop(..), LeasedRead(..)
   , LeaseRefusal(..), ReadVerdict(..), StageVerdict(..), SoftwareDrain(..), LeaseEnd(..)
-  , StageResult(..), StageArchives(..), runReadStage
+  , StageResult(..), StageArchives(..), runReadStage, runRtb4BenchPass
   ) where
 
 import Control.Exception (Handler(..), IOException, catches, displayException, mask, onException)
@@ -17,7 +17,7 @@ import FujiAF.BodyBStockArchive
 import FujiAF.PlanDocument (privateRegular, readRoutePlanFileWithBytes)
 import FujiAF.ReadRam
   ( LeasedRead(..), RamWatch, ReadArchiveId, mkRamWatch, readArchiveIdentity, readRamJournalCapBytes
-  , runLeasedReadRam, singlePass )
+  , runBenchReadRam, runLeasedReadRam, singlePass )
 import FujiAF.SHA256 (sha256)
 import FujiAF.Transport (Clock, Descriptors, inputEndpoint, outputEndpoint)
 import System.FilePath ((</>), isAbsolute)
@@ -39,6 +39,9 @@ loadGuardedPlan path = do
   unless (length windows == 71 && sha256 bytes == "acee3305ee12f9c2b44ece37b7e7b6ad9b16ca57ebf8e97869dcdbe5979d04f7")
     (P.reject "RTB4 guarded plan differs from the reviewed plan")
   GuardedPlan <$> either P.reject pure (mkRamWatch windows singlePass)
+
+runRtb4BenchPass :: GuardedPlan -> Clock -> Descriptors -> (P.Transfer -> Int -> IO (Int, [Word8])) -> FilePath -> IO Int
+runRtb4BenchPass (GuardedPlan watch) = runBenchReadRam watch
 
 stockPrePlan :: StockPlan -> StagePlan
 stockPrePlan = StagePlan StockPre . stockPlanWatch

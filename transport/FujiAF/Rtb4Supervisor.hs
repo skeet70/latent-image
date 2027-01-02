@@ -7,25 +7,21 @@ module FujiAF.Rtb4Supervisor
 import Control.Concurrent (MVar, forkFinally, forkIO, forkIOWithUnmask, killThread, newEmptyMVar, putMVar, readMVar,
   threadDelay, tryPutMVar, tryReadMVar)
 import Control.Exception (bracket, bracket_, displayException, finally, mask, onException, throwIO)
-import Control.Monad (unless, void)
-import Data.Bits ((.&.))
+import Control.Monad (void)
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import FujiAF.BodyBStockArchive
   ( StockReference, acceptStockCapture, acceptStockRestoration, acceptedPrecheckDigest, loadStockReference
   , stockReferencePlan )
 import qualified FujiAF.Broker as P
 import FujiAF.Rtb4CutGuard
-import FujiAF.Rtb4KernelLease (acquireKernelStageLease)
+import FujiAF.Rtb4KernelLease (acquireKernelStageLease, withArchiveRoot)
 import FujiAF.Rtb4PacketAuthority
 import FujiAF.Rtb4ReadStage
 import FujiAF.Rtb4XhciOwner
 import FujiAF.Transport (realClock)
 import Replacement.RootTask.Rtb4Archive (ReviewedGuardedImage, acceptedGuardedArchive, prepareReviewedGuardedImage)
-import System.FilePath ((</>), isAbsolute)
-import System.Posix.Files (fileMode, fileOwner, getFdStatus, isDirectory)
-import System.Posix.IO (OpenFileFlags(..), OpenMode(ReadOnly), closeFd, defaultFileFlags, openFd)
+import System.FilePath ((</>))
 import System.Posix.Types (Fd)
-import System.Posix.User (getEffectiveUserID)
 
 data StockFiles = StockFiles { stockPlanFile :: !FilePath, stockManifestFile :: !FilePath }
 data GuardedFiles = GuardedFiles
@@ -173,13 +169,3 @@ beforeClosure grant deadline action = do
             Nothing -> threadDelay 20000 >> wait
             Just outcome -> Just <$> either throwIO pure outcome
   bracket (forkFinally action (putMVar result)) (void . forkIO . killThread) (const wait)
-
-withArchiveRoot :: FilePath -> (FilePath -> IO a) -> IO a
-withArchiveRoot root action = do
-  unless (isAbsolute root) (P.reject "RTB4 archive directory must be absolute")
-  bracket (openFd root ReadOnly defaultFileFlags { directory = True, cloexec = True, nofollow = True }) closeFd $ \fd -> do
-    status <- getFdStatus fd
-    owner <- getEffectiveUserID
-    unless (isDirectory status && fileOwner status == owner && fileMode status .&. 0o077 == 0)
-      (P.reject "RTB4 archive directory is not protected")
-    action ("/proc/self/fd/" ++ show fd)

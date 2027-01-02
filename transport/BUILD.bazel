@@ -316,7 +316,21 @@ haskell_library(
         ":rtb4-xhci-uapi",
         "//broker:core",
         "//host:base",
+        "//host:filepath",
         "//host:unix",
+    ],
+)
+
+haskell_binary(
+    name = "rtb4-bench-read",
+    srcs = ["Rtb4BenchReadMain.hs"],
+    ghcopts = _GHCOPTS + ["-threaded"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":rtb4-kernel-stage-lease",
+        ":rtb4-stage-reader",
+        "//broker:core",
+        "//host:base",
     ],
 )
 

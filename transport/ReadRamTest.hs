@@ -567,6 +567,25 @@ main = do
     runLeasedReadRam NormalRead happyWatch clock syntheticDescriptors (usbTransfer api) leasedDir
   check "a gated leased read stops without opening another USB scope or issuing C4"
     (isLeft' (runOutcome leased) && null (ramFrames leased) && closes leased == 0 && null (runCleanup leased))
+
+  let benchRead label peer = do
+        let directory = root </> label
+        createDirectory directory
+        observed <- runCaseThrough NoDelay ledger peer directory $ \clock api ->
+          runBenchReadRam happyWatch clock syntheticDescriptors (usbTransfer api) directory
+        journal <- readFile' (directory </> "journal.v1")
+        check "the bench journal is not a stock or freeze read"
+          (all (`isInfixOf` journal) ["bench-read-ram;windows=3", "\"borrow-bench-attachment\""]
+            && all (not . (`isInfixOf` journal)) ["\"borrow-attachment\"", "\"borrow-freeze-attachment\""])
+        pure observed
+  bench <- benchRead "bench" fake
+  check "the complete bench exchange reads each window and closes once"
+    (either (const False) (== 3) (runOutcome bench) && ramFrames bench == ramFrames happy
+      && closes bench == 1 && null (runCleanup bench))
+  heldBench <- benchRead "held-bench" fake { fakeLost = \request _ -> request == ReqOpen }
+  check "a held opening bench reply stops without issuing another request"
+    (isLeft' (runOutcome heldBench) && packets heldBench == take 2 (packets happy) && null (runCleanup heldBench))
+
   invalidStage <- try (loadStockPlan planPath) :: IO (Either P.BrokerFailure StockPlan)
   check "the leased stage refuses a different otherwise valid plan" (isLeft' invalidStage)
   getArgs >>= \args -> case args of

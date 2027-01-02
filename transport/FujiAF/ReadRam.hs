@@ -23,7 +23,7 @@ module FujiAF.ReadRam
   , readRamAggregateDeadlineMs, readRamJournalCapBytes
   , readRamArguments, ramCaptureName, gateWindow, readRamDramRanges
   , JournalDigest(..), OutgoingDigest(..), ReadArchiveId(..), readArchiveIdentity
-  , LeasedRead(..), runReadRam, runLeasedReadRam
+  , LeasedRead(..), runReadRam, runLeasedReadRam, runBenchReadRam
   ) where
 
 import Control.Exception
@@ -180,13 +180,26 @@ readArchiveIdentity journal outgoing = ReadArchiveId (JournalDigest (sha256 jour
 
 data LeasedRead = NormalRead | FreezeRead deriving (Eq, Show)
 
-data ReadLink = Discover !UsbApi | Leased !LeasedRead !Descriptors !(P.Transfer -> Int -> IO (Int, [Word8]))
+data BorrowedRead = CameraRead !LeasedRead | BenchRead
+
+data ReadLink = Discover !UsbApi | Leased !BorrowedRead !Descriptors !(P.Transfer -> Int -> IO (Int, [Word8]))
+
+borrowedLabels :: BorrowedRead -> (String, String)
+borrowedLabels (CameraRead NormalRead) = ("borrow-attachment", "read-ram")
+borrowedLabels (CameraRead FreezeRead) = ("borrow-freeze-attachment", "freeze-read-ram")
+borrowedLabels BenchRead = ("borrow-bench-attachment", "bench-read-ram")
 
 runReadRam :: RamWatch -> Clock -> UsbApi -> FilePath -> IO Int
 runReadRam watch clock api = runRead watch clock (Discover api)
 
 runLeasedReadRam :: LeasedRead -> RamWatch -> Clock -> Descriptors -> (P.Transfer -> Int -> IO (Int, [Word8])) -> FilePath -> IO Int
-runLeasedReadRam purpose watch clock descriptor submit directory = do
+runLeasedReadRam purpose = runBorrowedRead (CameraRead purpose)
+
+runBenchReadRam :: RamWatch -> Clock -> Descriptors -> (P.Transfer -> Int -> IO (Int, [Word8])) -> FilePath -> IO Int
+runBenchReadRam = runBorrowedRead BenchRead
+
+runBorrowedRead :: BorrowedRead -> RamWatch -> Clock -> Descriptors -> (P.Transfer -> Int -> IO (Int, [Word8])) -> FilePath -> IO Int
+runBorrowedRead purpose watch clock descriptor submit directory = do
   unless (watchOperation watch == ReadRamOperation && watchPacing watch == singlePass)
     (P.reject "A leased read requires a single RAM-only pass")
   runRead watch clock (Leased purpose descriptor submit) directory
@@ -212,7 +225,7 @@ runReadRamCore watch clock link dir = do
       held <- newHeld
       pure (descriptors <$> acquireDevice s held, releaseHeld held api)
     Leased purpose descriptor _ -> pure
-      ( bounded s (if purpose == FreezeRead then "borrow-freeze-attachment" else "borrow-attachment") $ \_ -> do
+      ( bounded s (fst (borrowedLabels purpose)) $ \_ -> do
           unless (supportedProfile descriptor) (P.reject "The leased USB interface has an unsupported profile")
           pure descriptor
       , const (pure ())
@@ -220,8 +233,8 @@ runReadRamCore watch clock link dir = do
   openedSession <- newIORef Nothing
   completed <- newIORef (0::Int)
   let name = case link of
-        Leased FreezeRead _ _ -> "freeze-read-ram"
-        _ -> watchOperationName (watchOperation watch)
+        Leased purpose _ _ -> snd (borrowedLabels purpose)
+        Discover _ -> watchOperationName (watchOperation watch)
   note s "prepared" (name++";windows="++show (length windows)++";passes="++show passes
                      ++";interval-ms="++show intervalMs++";read-requests="++show (readRamRequestCount watch)++";writes=none")
   ensurePrivateDirectory captured
