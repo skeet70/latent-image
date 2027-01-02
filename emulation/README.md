@@ -3345,7 +3345,7 @@ Both roles use `--unreviewed-relink` with the enforced allowlist and no override
 
 The ordinary trajectory first uses the existing packaged route's physical MENU pulse from the live view, requiring menu/setting/cursor state `[1,5,2]`. Preparation then opens SHOOT WITHOUT LENS through physical keys, requires shooting-menu cursor 20, setting `0xa3` and ON cursor 0, commits and closes it, then repeats the existing P-dial and pre-press capture sequence. `preparation.jsonl` synchronizes each menu-step result before its assertion, and retains the pre-press dial/capture replies; `preparation.json` records the completed keys, menu states, captures and lens words. Capture uses the existing physical S1/S2 sequence of 8M/8M/4M/4M entered instructions followed by one 40M window.
 
-`--fujimod-run-document PATH` selects the declared run document and participates in the existing SDK/checkpoint input binding. A changed SDK or run document requires its matching checkpoint qualification. This option supplies an input document; it adds no peripheral behavior.
+`--fujimod-run-document PATH` selects the declared run document and participates in the existing SDK/checkpoint input binding. For a still document that uses readback capture, build the viewer with `--define=fujimod_store=readback`; the default viewer uses the standard SDK. A changed SDK or run document requires its matching checkpoint qualification.
 
 The protocol2 `save-lifecycle` scope retains real r4/r5/r11 and raw TCM registers alongside the existing event context. It samples source-bound allocator, producer, initializer, population, release, save, permission, storage-registration and completion seams. Unrelated SDK sites remain in the protocol stream without a speculative frame follow.
 

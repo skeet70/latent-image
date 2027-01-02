@@ -393,10 +393,16 @@ config_setting(
     define_values = {"fujimod_store": "r1diag"},
 )
 
+config_setting(
+    name = "readback-fujimod-store",
+    define_values = {"fujimod_store": "readback"},
+)
+
 genrule(
     name = "fujimod-paths-module",
     srcs = select({
         ":r1diag-fujimod-store": ["fujimod-r1diag-store-path.txt"],
+        ":readback-fujimod-store": ["@lab_fujimod_xm1_readback//:share/fujimod-xm1/store-path"],
         "//conditions:default": ["@lab_fujimod_xm1//:share/fujimod-xm1/store-path"],
     }),
     outs = ["FujiModPaths.hs"],

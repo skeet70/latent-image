@@ -469,6 +469,18 @@ def _lab_dependencies_impl(_ctx):
         build_file_content = 'exports_files(["bin/fujimod-xm1", "bin/fujimod-xm1-composed-startup", "bin/fujimod-xm1-device-stores", "bin/fujimod-xm1-heap-observe", "bin/fujimod-xm1-heap-replay", "bin/fujimod-xm1-idle-tasks", "bin/fujimod-xm1-image-cadence", "bin/fujimod-xm1-kernel-install", "bin/fujimod-xm1-loader-continuations", "bin/fujimod-xm1-loading-runtime", "bin/fujimod-xm1-native-case", "bin/fujimod-xm1-own-first-pair", "bin/fujimod-xm1-preservation-control", "bin/fujimod-xm1-provenance", "bin/fujimod-xm1-queue-boundary", "bin/fujimod-xm1-ram-push", "bin/fujimod-xm1-record-medium", "bin/fujimod-xm1-root-compact", "bin/fujimod-xm1-rtos-census", "bin/fujimod-xm1-saclac-census", "bin/fujimod-xm1-scanout-pair", "bin/fujimod-xm1-scheduler-pair", "bin/fujimod-xm1-startup-callers", "bin/fujimod-xm1-startup-consumers", "bin/fujimod-xm1-startup-dispatch", "bin/fujimod-xm1-startup-tasks", "bin/fujimod-xm1-task-constructors", "bin/fujimod-xm1-task-storage", "bin/fujimod-xm1-time-observer", "bin/fujimod-xm1-toggle", "bin/fujimod-xm1-updater", "share/fujimod-xm1/store-path", "share/fujimod-xm1/xm1-150.json"], visibility = ["//visibility:public"])',
     )
     nixpkgs_package(
+        name = "lab_fujimod_xm1_readback",
+        nix_file = "//build-support:fujimod-xm1-enable-readback.nix",
+        nix_file_deps = _FUJIMOD_NIX_DEPS + _FUJIMOD_XM1_CRATE + [
+            "//build-support:fujimod-enable-readback.nix",
+            "//build-support:fujimod-enable-readback.patch",
+            "//build-support:fujimod-xm1.nix",
+        ],
+        nixopts = _RUST_NIX_BUILD_CAP,
+        repository = "@lab_nixpkgs",
+        build_file_content = 'exports_files(["share/fujimod-xm1/store-path"], visibility = ["//visibility:public"])',
+    )
+    nixpkgs_package(
         name = "lab_fujimod_xm1_tests",
         nix_file = "//build-support:fujimod-xm1.nix",
         attribute_path = "tests",
